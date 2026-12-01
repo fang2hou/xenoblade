@@ -41,6 +41,22 @@ export const RECALL_POLICY = {
   coldReturnMessages: 4,
 } as const;
 
+/** Rolling per-user conversation summaries (ADR-017). */
+export const SUMMARY_POLICY = {
+  /** Displaced messages that must pile up before a fold is worth a model call. */
+  minDisplaced: 15,
+  /** Most displaced messages one fold reads; the newest, when more piled up. */
+  maxFoldMessages: 60,
+  /** Longest excerpt of one message given to the summarizer, in characters. */
+  messageChars: 600,
+  /** Longest stored summary, in characters (about 400 tokens). */
+  maxChars: 1_200,
+  /** Output tokens the summarizer may use, thinking included. */
+  maxOutputTokens: 4_096,
+  /** Wall-clock budget for the whole summarization chain. */
+  deadlineMs: 25_000,
+} as const;
+
 /**
  * Whether the context assembly of ADR-017 is on for a guild. `CONTEXT_ASSEMBLY`
  * is `1`, `true`, `on`, or `all` for every guild, or a comma-separated list of
