@@ -22,7 +22,7 @@ export interface ModelConfig {
   vision?: boolean;
 }
 
-export type ModelRole = "generation" | "summarization" | "transcription" | "vision";
+export type ModelRole = "generation" | "summarization" | "vision";
 
 /** Charm Hyper OpenAI-compatible Chat Completions endpoint for DeepSeek models. */
 export const HYPER_BASE_URL = "https://hyper.charm.land/v1";
@@ -47,7 +47,6 @@ const OPENROUTER_DEFAULT_CHAINS: Record<ModelRole, ModelConfig[]> = {
     { id: DEFAULT_PRIMARY_MODEL },
     { id: "deepseek/deepseek-v4-flash-0731", providers: ["DeepSeek", "NovitaAI", "SiliconFlow"] },
   ],
-  transcription: [{ id: "openai/gpt-transcribe" }],
   vision: [{ id: "xiaomi/mimo-v2.5", providers: ["Xiaomi", "NovitaAI"] }],
 };
 
@@ -158,7 +157,6 @@ function defaultChainsForEnv(env: AiEnv): Record<ModelRole, ModelConfig[]> {
       { id: HYPER_FALLBACK_MODEL, provider: "hyper", thinking: "low" },
       ...(hasOpenRouter ? [{ id: DEFAULT_PRIMARY_MODEL, provider: "openrouter" as const }] : []),
     ],
-    transcription: OPENROUTER_DEFAULT_CHAINS.transcription,
     vision: hasOpenRouter
       ? OPENROUTER_DEFAULT_CHAINS.vision
       : [{ id: HYPER_PRIMARY_MODEL, provider: "hyper", vision: true }],
@@ -278,24 +276,6 @@ export function createModel(env: AiEnv, config: ModelConfig, sessionId?: string)
       }),
     },
   });
-}
-
-/** Pick the first model in the chain for the given role. */
-export function selectModel(
-  env: AiEnv,
-  options?: { sessionId?: string; role?: ModelRole },
-): LanguageModel {
-  const role = options?.role ?? "generation";
-  const chain = getModelChain(env, role);
-  const fallback: ModelConfig =
-    hasKey(env.HYPER_API_KEY) &&
-    (role === "generation" ||
-      role === "summarization" ||
-      (role === "vision" && !hasKey(env.OPENROUTER_API_KEY)))
-      ? { id: HYPER_PRIMARY_MODEL, provider: "hyper" }
-      : { id: DEFAULT_PRIMARY_MODEL };
-  const config = chain[0] ?? fallback;
-  return createModel(env, config, options?.sessionId);
 }
 
 /**

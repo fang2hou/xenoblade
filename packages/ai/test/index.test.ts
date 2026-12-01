@@ -5,7 +5,6 @@ import {
   GENERATION_LIMITS,
   getModelMaxOutputTokens,
   resolveMaxOutputTokens,
-  selectModel,
   composeSystemPrompt,
   getModelChain,
   createModel,
@@ -46,10 +45,6 @@ describe("getModelChain", () => {
         providers: ["DeepSeek", "NovitaAI", "SiliconFlow"],
       },
     ]);
-  });
-
-  it("leaves the transcription chain on the speech-to-text model", () => {
-    expect(getModelChain(baseEnv, "transcription")).toEqual([{ id: "openai/gpt-transcribe" }]);
   });
 
   it("vision chain has MiMo with Xiaomi provider", () => {
@@ -459,34 +454,6 @@ describe("model registry", () => {
     expect(body).not.toHaveProperty("session_id");
     expect(body).not.toHaveProperty("provider");
     expect(body).not.toHaveProperty("reasoning");
-  });
-});
-
-describe("selectModel", () => {
-  it("picks the head of the default generation chain", () => {
-    expect(selectModel(baseEnv)).toMatchObject({
-      modelId: "deepseek/deepseek-v4.1-flash-1017",
-    });
-  });
-
-  it("picks Charm Hyper economy model when HYPER_API_KEY is set", () => {
-    expect(selectModel(hyperOnlyEnv)).toMatchObject({
-      modelId: "deepseek-v4.1-flash-1017-economy",
-      provider: "hyper.chat",
-    });
-    expect(selectModel(hyperOnlyEnv, { role: "summarization" })).toMatchObject({
-      modelId: "deepseek-v4.1-flash-1017-economy",
-      provider: "hyper.chat",
-    });
-  });
-
-  it("falls back to the primary model when a role's chain is empty", () => {
-    setModelChainsForTest({ generation: [] });
-    expect(selectModel(baseEnv)).toMatchObject({ modelId: "deepseek/deepseek-v4.1-flash-1017" });
-  });
-
-  it("picks vision model for vision role", () => {
-    expect(() => selectModel(baseEnv, { role: "vision" })).not.toThrow();
   });
 });
 

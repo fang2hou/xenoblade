@@ -40,6 +40,8 @@ _Amendment (2026-12-01):_ models are now resolved through an AI SDK provider reg
 
 _Amendment (2026-12-01, chain runner):_ failover is one implementation, `runChain` in `packages/ai`: it owns the shared wall-clock budget, the minimum useful attempt time, the pause between attempts, and the fatal-error rule, while each caller keeps what an attempt does. `generation`, the thread gate, conversation summaries, `read_url` compression, and `vision_describe` all run on it, so the last two now fall back along their role's chain instead of using only its head. A `UsageMeter` totals tokens across every attempt — fallback attempts, steps a failed call finished before it died, and rescue calls — so reported usage matches what was consumed; budget enforcement is unchanged.
 
+_Amendment (2026-12-01, cleanup):_ the `transcription` role is removed — it was configured but never called, and no voice handling ships; it returns with real requirements if voice does (Review Trigger #3). `selectModel` is removed too: no caller takes the head of a chain by itself any more, because every caller runs the whole chain through `runChain`. `ModelRole` is `generation | summarization | vision`.
+
 ## Alternatives Considered
 
 ### One model for all roles
