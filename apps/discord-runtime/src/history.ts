@@ -1,5 +1,4 @@
 import {
-  ChannelType,
   type DMChannel,
   type Message,
   type Snowflake,
@@ -79,7 +78,6 @@ function canFetchStarter(
     "isThread" in channel &&
     typeof channel.isThread === "function" &&
     channel.isThread() &&
-    channel.type !== ChannelType.PrivateThread &&
     "fetchStarterMessage" in channel &&
     typeof channel.fetchStarterMessage === "function"
   );

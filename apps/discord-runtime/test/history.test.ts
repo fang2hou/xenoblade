@@ -278,8 +278,8 @@ describe("fetchHistory", () => {
     expect(history.map((m) => m.id)).toEqual(["m1"]);
   });
 
-  it("skips fetchStarterMessage for standalone private threads and never duplicates an already-present starter", async () => {
-    const privateFetchStarter = vi.fn<() => Promise<unknown>>();
+  it("tries fetchStarterMessage for private threads, degrades when none exists, and never duplicates an already-present starter", async () => {
+    const privateFetchStarter = vi.fn<() => Promise<unknown>>(async () => null);
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test double standing in for a private discord.js ThreadChannel
     const privateThread = {
       id: "private-thread",
@@ -304,7 +304,7 @@ describe("fetchHistory", () => {
     } as unknown as ThreadChannel;
 
     const privateHistory = await fetchHistory(privateThread);
-    expect(privateFetchStarter).not.toHaveBeenCalled();
+    expect(privateFetchStarter).toHaveBeenCalledTimes(1);
     expect(privateHistory.map((m) => m.id)).toEqual(["m1"]);
 
     // Forum/media post where starter message (id === thread.id) is already returned by messages.fetch.
