@@ -108,6 +108,111 @@ describe("executeDiscordReads", () => {
   });
 });
 
+function messagePage(from: number, count: number, minutesApart = 10) {
+  return Array.from({ length: count }, (_, i) => {
+    const n = from - i;
+    return {
+      id: String(900_000_000_000_000_000n + BigInt(n)),
+      timestamp: new Date(
+        Date.UTC(2026, 10, 30) - (1000 - n) * minutesApart * 60_000,
+      ).toISOString(),
+      content: `message ${n}`,
+      author: { id: "5", username: "ann", global_name: "Ann" },
+      attachments: [],
+      embeds: [],
+    };
+  });
+}
+
+describe("paged message reads", () => {
+  const path = `/channels/${TARGET_CHANNEL}/messages`;
+
+  it("follows before-cursors for several pages and answers one oldest-first transcript", async () => {
+    const { client, rest } = makeClient();
+    rest.get
+      .mockResolvedValueOnce(messagePage(1000, 100))
+      .mockResolvedValueOnce(messagePage(900, 100))
+      .mockResolvedValueOnce(messagePage(800, 100));
+
+    const [result] = await executeDiscordReads(client, ADMIN, [
+      { id: "p", path, paging: { maxPages: 3 } },
+    ]);
+
+    expect(rest.get).toHaveBeenCalledTimes(3);
+    const second = rest.get.mock.calls[1]?.[1] as { query: URLSearchParams };
+    expect(second.query.get("before")).toBe(String(900_000_000_000_000_000n + 901n));
+    expect(second.query.get("limit")).toBe("100");
+    expect(result).toMatchObject({
+      ok: true,
+      paging: { maxPages: 3 },
+      data: { messagesRead: 300, pages: 3, stoppedBecause: "page_limit" },
+    });
+    const data = result?.data as { transcript: string; nextBefore: string };
+    const lines = data.transcript.split("\n");
+    expect(lines).toHaveLength(300);
+    expect(lines[0]).toContain("Ann: message 701");
+    expect(lines.at(-1)).toContain("Ann: message 1000");
+    expect(data.nextBefore).toBe(String(900_000_000_000_000_000n + 701n));
+  });
+
+  it("stops at the since boundary and at the channel start", async () => {
+    const { client, rest } = makeClient();
+    rest.get.mockResolvedValueOnce(messagePage(1000, 100));
+    const cutoff = Date.parse(messagePage(1000, 1)[0]?.timestamp ?? "") - 35 * 60_000;
+    const [since] = await executeDiscordReads(client, ADMIN, [
+      { id: "p", path, paging: { maxPages: 5, sinceMs: cutoff } },
+    ]);
+    expect(rest.get).toHaveBeenCalledTimes(1);
+    expect(since?.data).toMatchObject({ messagesRead: 4, stoppedBecause: "since_reached" });
+
+    rest.get.mockReset();
+    rest.get
+      .mockResolvedValueOnce(messagePage(1000, 100))
+      .mockResolvedValueOnce(messagePage(900, 7));
+    const [start] = await executeDiscordReads(client, ADMIN, [
+      { id: "p", path, paging: { maxPages: 5 } },
+    ]);
+    expect(start?.data).toMatchObject({ messagesRead: 107, stoppedBecause: "channel_start" });
+  });
+
+  it("stops at the transcript size budget and reports where to continue", async () => {
+    const { client, rest } = makeClient();
+    const fat = (from: number) =>
+      messagePage(from, 100).map((m) => ({ ...m, content: "y".repeat(480) }));
+    rest.get.mockResolvedValue(fat(1000));
+    const [result] = await executeDiscordReads(client, ADMIN, [
+      { id: "p", path, paging: { maxPages: 10 } },
+    ]);
+    const data = result?.data as {
+      messagesRead: number;
+      stoppedBecause: string;
+      transcript: string;
+    };
+    expect(data.stoppedBecause).toBe("payload_budget");
+    expect(data.transcript.length).toBeLessThanOrEqual(48_000);
+    expect(data.messagesRead).toBeGreaterThan(50);
+  });
+
+  it("rejects paging on other paths and on non-before cursors", async () => {
+    const { client } = makeClient();
+    const results = await executeDiscordReads(client, ADMIN, [
+      { id: "a", path: `/channels/${TARGET_CHANNEL}/pins`, paging: { maxPages: 2 } },
+      { id: "b", path, query: { after: "1" }, paging: { maxPages: 2 } },
+    ]);
+    expect(results[0]).toMatchObject({ ok: false, error: "paging_only_for_channel_messages" });
+    expect(results[1]).toMatchObject({ ok: false, error: "paging_requires_before" });
+  });
+
+  it("reports a failing page as an error result instead of throwing", async () => {
+    const { client, rest } = makeClient();
+    rest.get.mockRejectedValueOnce(new Error("boom"));
+    const [result] = await executeDiscordReads(client, ADMIN, [
+      { id: "p", path, paging: { maxPages: 2 } },
+    ]);
+    expect(result).toMatchObject({ ok: false, error: "Error: boom" });
+  });
+});
+
 describe("executeAdminPlan", () => {
   it("executes operations verbatim with audit log reason and stops on first error", async () => {
     const { client, rest } = makeClient();

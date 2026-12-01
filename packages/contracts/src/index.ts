@@ -155,7 +155,37 @@ export interface GenerationRequest {
    * the Worker skips charging an extra 24h budget reservation.
    */
   adminContinuation?: boolean;
+  /**
+   * Read-hop accounting for an admin turn, set by the Runtime on every call
+   * of the turn (hop 0 included). The Worker states it to the model and, when
+   * no hops remain, withholds `discord_api_read` so the model answers with
+   * what it has instead of the turn failing (ADR-016 amendment).
+   */
+  adminReadBudget?: AdminReadBudget;
 }
+
+/** Hop and read accounting of one admin turn's Runtime-proxied Discord reads. */
+export interface AdminReadBudget {
+  /** Read hops already executed this turn (0 on the first call). */
+  hop: number;
+  /** Hard ceiling of read hops for the turn. */
+  maxHops: number;
+  /** Individual reads executed so far this turn. */
+  readsUsed: number;
+  /** Most reads one hop may carry. */
+  maxReadsPerHop: number;
+  /** Set when the Runtime closes reads early, e.g. the turn's wall-clock allowance ran out. */
+  closedReason?: "deadline";
+}
+
+/** Hard ceiling of Runtime-proxied read hops within one admin turn (ADR-016 amendment). */
+export const ADMIN_MAX_READ_HOPS = 20;
+
+/** Most reads one hop may carry; extra tool calls in a hop are dropped. */
+export const ADMIN_MAX_READS_PER_HOP = 10;
+
+/** Most pages one `discord_api_read` of a channel's messages may follow (100 messages each). */
+export const ADMIN_MAX_MESSAGE_PAGES = 10;
 
 export interface GenerationUsage {
   model: string;
@@ -650,6 +680,12 @@ export interface DiscordReadRequest {
   path: string;
   /** Optional query parameters appended by the Runtime. */
   query?: Record<string, string>;
+  /**
+   * Paged read of `/channels/:id/messages`: the Runtime follows `before`
+   * cursors for up to `maxPages` pages of 100, stopping early at `since`,
+   * and answers one compact transcript. Rejected for any other path.
+   */
+  paging?: { maxPages: number; sinceMs?: number };
 }
 
 /** Result of one Runtime-executed read-only Discord REST v10 query. */
@@ -657,6 +693,8 @@ export interface DiscordReadResult {
   id: string;
   path: string;
   query?: Record<string, string>;
+  /** Echo of the request's paging, so the Worker can recognize a repeated read. */
+  paging?: DiscordReadRequest["paging"];
   ok: boolean;
   status?: number;
   data?: unknown;

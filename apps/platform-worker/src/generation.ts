@@ -513,7 +513,9 @@ async function runGenerationPipeline(
     formatSourcesBlock(await getRecentSources(env.DB, { containerId: req.containerId, now })) +
     summaryBlock +
     recallBlock +
-    (adminSession ? formatAdminReadResultsBlock(req.adminReadResults ?? []) : "");
+    (adminSession
+      ? formatAdminReadResultsBlock(req.adminReadResults ?? [], req.adminReadBudget)
+      : "");
 
   // Tools — ALL models get ALL tools (MCP + first-party + vision); the soul,
   // memory, and history tools act on this request's user, scope, and channel
