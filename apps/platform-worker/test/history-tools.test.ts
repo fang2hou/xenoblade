@@ -813,11 +813,15 @@ describe("history tool failure", () => {
     await run(tools, "get_message_context", { message_id: "m1" });
 
     const lines = logLines();
-    expect(lines).toHaveLength(2);
+    const events = lines.map((line) => JSON.parse(line) as { event: string });
+    expect(events.filter((entry) => entry.event === "history_read")).toHaveLength(2);
+    expect(events.filter((entry) => entry.event === "tool_call")).toHaveLength(2);
     for (const line of lines) {
       expect(line).not.toContain("s3cret");
       expect(line).not.toContain("Secret");
-      expect(JSON.parse(line)).toMatchObject({ scopeId: G1 });
+      if (JSON.parse(line).event === "history_read") {
+        expect(JSON.parse(line)).toMatchObject({ scopeId: G1 });
+      }
     }
   });
 });

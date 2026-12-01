@@ -1,5 +1,5 @@
-import { jsonSchema, tool } from "ai";
 import type { StopCondition, ToolSet } from "ai";
+import { z } from "zod";
 
 import type {
   AskUserOption,
@@ -12,6 +12,7 @@ import { isWithinContext, threadOf } from "../context";
 import { DM_SCOPE } from "../db";
 import { isRecord } from "../guards";
 import { getLastTurn, setThreadActive, type ThreadSessionKey } from "../thread-sessions";
+import { defineTool } from "./define";
 
 /**
  * What the interaction tools act on: the generation being run — whose request
@@ -73,7 +74,7 @@ export type AskUserOutput =
  * before anything is shown to the user. Text that is merely too long is cut
  * to size rather than refused; a call with nothing to ask or to click is.
  */
-function parseAskUserInput(value: unknown): AskUserInput | AskUserInvalidReason {
+function parseAskUserInput(value: AskUserInput): AskUserInput | AskUserInvalidReason {
   if (!isRecord(value)) return "empty_question";
   if (typeof value.question !== "string" || value.question.trim() === "") {
     return "empty_question";
@@ -103,6 +104,16 @@ function parseAskUserInput(value: unknown): AskUserInput | AskUserInvalidReason 
 }
 
 /** An `ask_user` output that carries the question the run stopped on. */
+/** Which part of an `ask_user` call the schema rejected, as the reason the model is told. */
+function invalidReason(issues: readonly z.core.$ZodIssue[] | undefined): AskUserInvalidReason {
+  const path = issues?.[0]?.path ?? [];
+  if (path[0] === "options") {
+    if (path.length === 1) return "options_count";
+    return path[2] === "label" ? "option_label" : "option_id";
+  }
+  return path[0] === "context_note" ? "context_note" : "empty_question";
+}
+
 function isAwaitingAnswer(output: unknown): output is { prompt: AskUserPrompt } {
   return (
     typeof output === "object" &&
@@ -135,49 +146,44 @@ export const stoppedOnAskUser: StopCondition<ToolSet> = ({ steps }) => {
  * next message.
  */
 function createAskUserTool() {
-  return tool({
+  return defineTool({
+    name: "ask_user",
     description:
       "Ask the triggering user to settle something before you answer, and end your turn there: they get a card with `question` (and the optional `context_note`) and one button per option, and their choice comes back as their next message. " +
       "Use it only when the answer truly depends on their decision — a request with distinct readings, a choice of approach, or a detail you cannot infer — and never for something you can reasonably assume or confirm inside the answer itself. " +
       "`question` is one clear question in the user's language (at most 500 characters). `options` is 2 to 4 answers, each `{ id, label }`: `id` is a short unique id of ASCII letters, digits, and hyphens (at most 24 characters), `label` is the button text in the user's language (at most 80 characters), and the first option is your recommended one. `context_note` (at most 500 characters) is optional detail that helps them decide. " +
       "Anything you write in this turn only leads into the question, so do not answer it here.",
-    inputSchema: jsonSchema<AskUserInput>({
-      type: "object",
-      properties: {
-        question: {
-          type: "string",
-          description: "The question the user answers, in their language.",
-        },
-        options: {
-          type: "array",
-          minItems: MIN_OPTIONS,
-          maxItems: MAX_OPTIONS,
-          description: "The answers offered as buttons; the first is the recommended one.",
-          items: {
-            type: "object",
-            properties: {
-              id: {
-                type: "string",
-                description: `Unique id: ASCII letters, digits, and hyphens, at most ${MAX_OPTION_ID_CHARS} characters.`,
-              },
-              label: {
-                type: "string",
-                description: `Button text in the user's language, at most ${MAX_OPTION_LABEL_CHARS} characters.`,
-              },
-            },
-            required: ["id", "label"],
-            additionalProperties: false,
-          },
-        },
-        context_note: {
-          type: "string",
-          description: "Optional detail shown under the question that helps the user decide.",
-        },
-      },
-      required: ["question", "options"],
-      additionalProperties: false,
+    input: z.object({
+      question: z.string().describe("The question the user answers, in their language."),
+      options: z
+        .array(
+          z.object({
+            id: z
+              .string()
+              .describe(
+                `Unique id: ASCII letters, digits, and hyphens, at most ${MAX_OPTION_ID_CHARS} characters.`,
+              ),
+            label: z
+              .string()
+              .describe(
+                `Button text in the user's language, at most ${MAX_OPTION_LABEL_CHARS} characters.`,
+              ),
+          }),
+        )
+        .min(MIN_OPTIONS)
+        .max(MAX_OPTIONS)
+        .describe("The answers offered as buttons; the first is the recommended one."),
+      context_note: z
+        .string()
+        .optional()
+        .describe("Optional detail shown under the question that helps the user decide."),
     }),
-    execute: async (args: unknown): Promise<AskUserOutput> => {
+    fail: (code, issues): AskUserOutput => ({
+      status: "error",
+      code: "invalid_input",
+      reason: code === "invalid_input" ? invalidReason(issues) : "empty_question",
+    }),
+    execute: async (args): Promise<AskUserOutput> => {
       const input = parseAskUserInput(args);
       if (typeof input === "string")
         return { status: "error", code: "invalid_input", reason: input };
@@ -214,8 +220,6 @@ export function extractAskPrompt(
 
 /** Longest instruction a retry may carry. */
 const MAX_INSTRUCTION_CHARS = 1000;
-
-type RetryInput = { instruction?: string };
 
 export type RetryLastReplyOutput =
   | {
@@ -332,28 +336,22 @@ function threadStarterTurn(
  */
 function createRetryLastReplyTool(context: InteractionToolContext) {
   const { db, req, resetAt } = context;
-  return tool({
+  return defineTool({
+    name: "retry_last_reply",
     description:
       "Answer the previous question again, better, when the triggering user asks you to redo your last reply — e.g. '重新回答', '再试一次', '说简单点', 'try again but shorter'. " +
       "It returns { status: 'ok', previousUserPrompt, previousAssistantReply, instruction }, or { status: 'no_previous_turn' } when this conversation has no earlier reply to redo — then just say so. " +
       "Write a complete new answer to `previousUserPrompt`, improving on `previousAssistantReply` and applying `instruction` when it says what to change. Post it as your normal reply to this turn: the earlier reply stays as it is, so do not refer to 'the answer above' as if you were editing it. " +
       "`instruction` is optional: what the user wants different this time, in a few words; leave it out when they said nothing beyond asking again.",
-    inputSchema: jsonSchema<RetryInput>({
-      type: "object",
-      properties: {
-        instruction: {
-          type: "string",
-          description: "What should be different about the new answer; omit when unspecified.",
-        },
-      },
-      additionalProperties: false,
+    input: z.object({
+      instruction: z
+        .string()
+        .optional()
+        .describe("What should be different about the new answer; omit when unspecified."),
     }),
-    execute: async (args: unknown): Promise<RetryLastReplyOutput> => {
-      if (args !== undefined && !isRecord(args)) return { status: "error", code: "invalid_input" };
-      const rawInstruction = isRecord(args) ? args.instruction : undefined;
-      if (rawInstruction !== undefined && typeof rawInstruction !== "string") {
-        return { status: "error", code: "invalid_input" };
-      }
+    fail: (): RetryLastReplyOutput => ({ status: "error", code: "invalid_input" }),
+    execute: async (args): Promise<RetryLastReplyOutput> => {
+      const rawInstruction = args.instruction;
       const instruction = clamp(rawInstruction?.trim() ?? "", MAX_INSTRUCTION_CHARS);
 
       let turn: PreviousTurn | null = null;
@@ -372,7 +370,12 @@ function createRetryLastReplyTool(context: InteractionToolContext) {
           }
         } catch (error) {
           // The history below still holds the latest turns of the conversation.
-          console.log(JSON.stringify({ event: "last_turn_read_error", error: String(error) }));
+          console.log(
+            JSON.stringify({
+              event: "last_turn_read_error",
+              error: error instanceof Error ? error.name : typeof error,
+            }),
+          );
         }
       }
       turn ??= lastExchangedTurn(req, req.history, resetAt);
@@ -421,15 +424,16 @@ export async function pauseThread(
  * to is the one that gets posted.
  */
 function createThreadPauseTool() {
-  return tool({
+  return defineTool({
+    name: "thread_pause",
     description:
       "Stop following this thread once your reply is sent: from then on the bot answers here only when summoned with an @mention, until someone summons it again. " +
       "Call it when the triggering user says the discussion is over or tells you to stop following the thread — e.g. '先到这', '结束讨论', '先不用跟了'. " +
       "When they only sound done, or ending would cut off something they still need, answer first and ask (ask_user); a pause asked in the same turn as a question is not applied, so call this again in the turn where they confirm.",
-    inputSchema: jsonSchema<Record<string, never>>({
-      type: "object",
-      properties: {},
-      additionalProperties: false,
+    input: z.object({}),
+    fail: (): ThreadPauseOutput | { status: "error"; code: "tool_failed" } => ({
+      status: "error",
+      code: "tool_failed",
     }),
     execute: async (): Promise<ThreadPauseOutput> => ({ status: "paused" }),
   });

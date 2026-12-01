@@ -46,7 +46,7 @@ What must remain true about the architecture:
 
 ## Cross-Cutting Concerns
 
-- **Logging**: structured JSON only — `console.log(JSON.stringify({ event, ... }))`, one line per event, on both tiers. No event carries a reply preview or a provider error message: replies can echo personal or shared memory and provider text can quote a request, so generation logs hold lengths, counts, statuses, and error names. DM-scope events never include content previews. History ingest and search events carry ids, counts, timings, and error names only — never message text or a search query.
+- **Logging**: structured JSON only — `console.log(JSON.stringify({ event, ... }))`, one line per event, on both tiers. No event carries a reply preview or a provider error message: replies can echo personal or shared memory and provider text can quote a request, so generation logs hold lengths, counts, statuses, and error names. DM-scope events never include content previews. History ingest and search events carry ids, counts, timings, and error names only — never message text or a search query. Every model tool is defined through `defineTool`, which logs one `tool_call` event per call — tool name, outcome code, duration, and a result count for reads — and never an argument or a result; a tool that throws is answered with its own failure result, and `read_url` logs a URL's host only.
 
 ## Decisions
 

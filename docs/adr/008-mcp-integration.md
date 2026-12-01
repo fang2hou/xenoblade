@@ -29,6 +29,8 @@ Only read-only tools (search, fetch, query, list) are exposed. Side-effect tools
 - **Lifecycle:** clients are created per request and reliably closed; connection/schema/tool failures degrade gracefully without breaking conversation.
 - **Quotas:** per-user, per-container, and per-tool call limits bound runaway costs.
 
+_Amendment (2026-12-01):_ the **Quotas** line above describes intent that is **not implemented**: no per-user, per-container, or per-tool call limit exists in the code. The effective bounds today are the generation step cap (`MAX_STEPS`), the per-attempt timeouts, and the 24 h generation budget (ADR-004). A real quota needs its own decision (what to count, where to store it). Connection failures now log the error name only, never provider text.
+
 ## Alternatives Considered
 
 ### stdio bridge container from day one
