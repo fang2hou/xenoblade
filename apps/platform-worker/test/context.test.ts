@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import type { GenerationRequest, HistoryMessage } from "@xenoblade/contracts";
 
-import { buildContext, isThreadContainer, threadOf } from "../src/context";
+import { truncateUserContext } from "../src/db";
+import { buildContext, isThreadContainer, resolveCutoff, threadOf } from "../src/context";
+import { createTestD1 } from "./helpers/d1";
 
 /**
  * Context membership and budgets. ADR-011 isolation invariants: DM context
@@ -271,5 +273,42 @@ describe("DM container keying (ADR-011 §3)", () => {
     const decision = buildContext(request("discord:@me:999888", history), 0);
     expect(decision.mode).toBe("none");
     expect(decision.messages).toEqual([]);
+  });
+});
+
+describe("resolveCutoff", () => {
+  const key = (containerId: string) => ({ scopeId: "g1", containerId, userId: "user-a" });
+  const threadRequest = (): GenerationRequest => ({
+    ...request("discord:g1:c1:t1", []),
+    scopeId: "g1",
+    channelId: "t1",
+    parentChannelId: "c1",
+    summonKind: "thread-chat",
+  });
+
+  it("is the container's own watermark outside a thread", async () => {
+    const db = createTestD1();
+    const { truncatedAt } = await truncateUserContext(db, key("discord:g1:c1"));
+    const channel: GenerationRequest = { ...request("discord:g1:c1", []), scopeId: "g1" };
+    expect(await resolveCutoff(db, channel)).toBe(truncatedAt);
+    await truncateUserContext(db, key("discord:g1:c2"));
+    expect(await resolveCutoff(db, channel)).toBe(truncatedAt);
+  });
+
+  it("takes the later of the thread's and its parent's watermark", async () => {
+    const db = createTestD1();
+    expect(await resolveCutoff(db, threadRequest())).toBe(0);
+    const parent = await truncateUserContext(db, key("discord:g1:c1"));
+    expect(await resolveCutoff(db, threadRequest())).toBe(parent.truncatedAt);
+    await new Promise((resolve) => setTimeout(resolve, 3));
+    const thread = await truncateUserContext(db, key("discord:g1:c1:t1"));
+    expect(await resolveCutoff(db, threadRequest())).toBe(thread.truncatedAt);
+  });
+
+  it("does not let a thread's truncation move its parent's own cutoff", async () => {
+    const db = createTestD1();
+    await truncateUserContext(db, key("discord:g1:c1:t1"));
+    const channel: GenerationRequest = { ...request("discord:g1:c1", []), scopeId: "g1" };
+    expect(await resolveCutoff(db, channel)).toBe(0);
   });
 });

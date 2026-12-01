@@ -692,7 +692,7 @@ describe("history tools and what may be read back", () => {
     ]);
   });
 
-  it("confine the truncation to the channel the generation runs in", async () => {
+  it("apply a thread's truncation to its parent channel too, and a channel's to itself only", async () => {
     const context = guildContext(createTestD1(), { channelId: THREAD, parentChannelId: PARENT });
     const inParent = message(1, { channelId: PARENT, createdAt: Date.now() - 60 * 60_000 });
     const inThread = message(2, { channelId: THREAD, createdAt: Date.now() - 5 * 60_000 });
@@ -703,7 +703,19 @@ describe("history tools and what may be read back", () => {
     expect(ids(await run<HistoryToolOutput>(tools, "get_recent_messages", {}))).toEqual(["m2"]);
     expect(
       ids(await run<HistoryToolOutput>(tools, "get_recent_messages", { channel_id: "parent" })),
-    ).toEqual(["m1"]);
+    ).toEqual([]);
+
+    // A request in the parent channel itself is cut by its own watermark, and
+    // never touches another channel.
+    const other = message(3, { channelId: "c9", createdAt: Date.now() - 60 * 60_000 });
+    await store(context.db, [other]);
+    const channelTools = createHistoryTools({
+      ...guildContext(context.db, { channelId: PARENT, parentChannelId: null }),
+      resetAt: inThread.createdAt,
+    });
+    expect(
+      ids(await run<HistoryToolOutput>(channelTools, "get_recent_messages", { channel_id: "c9" })),
+    ).toEqual(["m3"]);
   });
 });
 

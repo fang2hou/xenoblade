@@ -277,7 +277,12 @@ function fakeChannel(
         return found;
       }),
     },
-    guild: { id: GUILD, channels: { cache: new Map() }, roles: { everyone: null } },
+    guild: {
+      id: GUILD,
+      channels: { cache: new Map() },
+      members: { cache: new Map(), fetch: async () => new Map() },
+      roles: { everyone: null },
+    },
     permissionsFor: () => ({ has: () => options.botMayPostInThreads ?? true }),
   };
   const channel =

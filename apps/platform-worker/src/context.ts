@@ -1,6 +1,6 @@
 import type { GenerationRequest, HistoryMessage } from "@xenoblade/contracts";
 
-import { DM_SCOPE } from "./db";
+import { DM_SCOPE, getUserContextState } from "./db";
 
 // ── Context budgets ───────────────────────────────────────────────────────
 
@@ -36,6 +36,33 @@ export function threadOf(
   if (req.scopeId === DM_SCOPE || req.parentChannelId == null) return null;
   if (!isThreadContainer(req.containerId)) return null;
   return { threadId: req.channelId, parentChannelId: req.parentChannelId };
+}
+
+/**
+ * The triggering user's effective context cutoff for this request (ADR-014
+ * amendment, ADR-017): in a thread, the later of the thread container's
+ * watermark and its parent channel's, so what a user truncated in the parent
+ * stays gone in the threads started from it. Elsewhere, the container's own.
+ */
+export async function resolveCutoff(db: D1Database, req: GenerationRequest): Promise<number> {
+  const own = await getUserContextState(db, {
+    scopeId: req.scopeId,
+    containerId: req.containerId,
+    userId: req.userId,
+  });
+  const thread = threadOf(req);
+  if (thread === null) return own.resetAt;
+  const parent = await getUserContextState(db, {
+    scopeId: req.scopeId,
+    containerId: parentContainerId(req.containerId),
+    userId: req.userId,
+  });
+  return Math.max(own.resetAt, parent.resetAt);
+}
+
+/** The container id of a thread's parent channel: the first three segments. */
+export function parentContainerId(threadContainerId: string): string {
+  return threadContainerId.split(":").slice(0, 3).join(":");
 }
 
 /**

@@ -52,6 +52,7 @@ import {
   type ThreadSessions,
 } from "./thread-manager";
 import { fetchHistory } from "./history";
+import { applyAuthorLabels, resolveAuthorLabels } from "./labels";
 import { renderReply } from "./citations";
 import type { RetryRequests } from "./retry-requests";
 import { sendTyping } from "./output";
@@ -402,9 +403,17 @@ async function runGeneration(
   runtime: Runtime,
   client: Client,
 ): Promise<void> {
-  const rawHistory = await fetchTurnHistory(target.channel);
+  const fetchedHistory = await fetchTurnHistory(target.channel);
   const userDisplayName =
     message.member?.displayName || message.author.displayName || message.author.username;
+  // One label per account for the whole turn: the thread gate, the history,
+  // and the anchors all read the same names (ADR-017).
+  const labels = await resolveAuthorLabels(
+    message.guild,
+    { userId: message.author.id, label: userDisplayName },
+    [...fetchedHistory, ...(target.anchorHistory ?? [])],
+  );
+  const rawHistory = applyAuthorLabels(fetchedHistory, labels);
 
   if (turn.kind === "thread-chat" && target.thread !== null) {
     const proceed = await shouldProceedThreadChat(
@@ -423,6 +432,10 @@ async function runGeneration(
     target.containerId,
     runtime.retryRequests,
   );
+  const anchorHistory =
+    target.anchorHistory === undefined
+      ? undefined
+      : applyAuthorLabels(target.anchorHistory, labels);
   const scopeId = scopeIdFromMessage(message);
   const parentChannelId = target.thread?.parentId ?? null;
   const publicIds = publicChannelIds(message.guild);
@@ -449,7 +462,7 @@ async function runGeneration(
     summonKind: turn.kind,
     content: turn.content,
     history,
-    ...(target.anchorHistory === undefined ? {} : { anchorHistory: target.anchorHistory }),
+    ...(anchorHistory === undefined ? {} : { anchorHistory }),
     reference: turn.reference,
     attachments: turn.attachments,
   };

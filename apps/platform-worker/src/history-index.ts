@@ -62,6 +62,11 @@ interface ReadScope {
    */
   resetAt?: number;
   containerChannelId?: string;
+  /**
+   * Further channels the same cutoff covers: a thread's parent channel, so
+   * what the user truncated there stays gone in the thread (ADR-014 amendment).
+   */
+  cutoffChannelIds?: string[];
   now: number;
 }
 
@@ -493,11 +498,19 @@ function scopeTerms(bind: Binds, scope: ReadScope): string[] {
   }
   const resetAt = scope.resetAt ?? 0;
   if (resetAt > 0 && scope.containerChannelId !== undefined) {
+    const channels = cutoffChannels(scope);
     terms.push(
-      `(gm.channel_id <> ${bind.add(scope.containerChannelId)} OR gm.created_at >= ${bind.add(resetAt)})`,
+      `(gm.channel_id NOT IN (SELECT value FROM json_each(${bind.add(JSON.stringify(channels))})) OR gm.created_at >= ${bind.add(resetAt)})`,
     );
   }
   return terms;
+}
+
+/** The channels the triggering user's cutoff applies to: the container's own, and its thread parent. */
+function cutoffChannels(scope: ReadScope): string[] {
+  return [...new Set([scope.containerChannelId ?? "", ...(scope.cutoffChannelIds ?? [])])].filter(
+    (id) => id !== "",
+  );
 }
 
 /**
@@ -640,7 +653,7 @@ export async function getIndexedMessageContext(
   // The anchor passed every scope check, and its neighbours share its channel,
   // so they pass the same ones — all but the truncation, which is a matter of
   // time: in the container's own channel nothing older than it comes back.
-  const inContainer = anchor.channel_id === query.containerChannelId;
+  const inContainer = cutoffChannels(query).includes(anchor.channel_id);
   const floor = Math.max(since, inContainer ? (query.resetAt ?? 0) : 0);
   const neighbors = async (earlier: boolean, count: number): Promise<MessageRow[]> => {
     if (count === 0) return [];

@@ -116,6 +116,7 @@ async function readScope(scope: HistoryScope, now: number) {
     ...(scope.publicChannelIds === undefined ? {} : { publicChannelIds: scope.publicChannelIds }),
     resetAt: scope.resetAt,
     containerChannelId: scope.channelId,
+    ...(scope.parentChannelId === null ? {} : { cutoffChannelIds: [scope.parentChannelId] }),
     now,
   };
 }
