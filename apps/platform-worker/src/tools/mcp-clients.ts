@@ -18,12 +18,6 @@ export interface McpServerConfig {
 export function getMcpServers(env: Env): McpServerConfig[] {
   const servers: McpServerConfig[] = [];
 
-  servers.push({
-    name: "context7",
-    url: "https://mcp.context7.com/mcp",
-    allowedTools: ["resolve-library-id", "query-docs", "get-library-docs"],
-  });
-
   if (env.GITHUB_MCP_TOKEN) {
     servers.push({
       name: "github",

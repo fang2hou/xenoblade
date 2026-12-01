@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { setModelChainsForTest } from "@xenoblade/ai";
 import type * as Ai from "ai";
 import { generateText } from "ai";
 import type { GenerationRequest, HistoryMessage } from "@xenoblade/contracts";
@@ -393,13 +394,10 @@ describe("generation injects recalled messages", () => {
   });
   afterEach(() => vi.restoreAllMocks());
 
-  const env = () =>
-    ({
-      DB: createTestD1(),
-      INTERNAL_API_TOKEN: "t",
-      OPENROUTER_API_KEY: "k",
-      MODEL_CONFIG: JSON.stringify({ generation: [{ id: "test/primary" }] }),
-    }) as Env;
+  const env = () => {
+    setModelChainsForTest({ generation: [{ id: "test/primary" }] });
+    return { DB: createTestD1(), INTERNAL_API_TOKEN: "t", OPENROUTER_API_KEY: "k" } as Env;
+  };
 
   const lastUserText = () => {
     const messages = vi.mocked(generateText).mock.calls[0]?.[0]?.messages ?? [];

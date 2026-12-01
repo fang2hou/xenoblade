@@ -10,6 +10,7 @@ import {
   getModelChain,
   createModel,
   HYPER_BASE_URL,
+  setModelChainsForTest,
   type AiEnv,
 } from "../src/index";
 
@@ -18,6 +19,7 @@ const hyperOnlyEnv: AiEnv = { HYPER_API_KEY: "test-hyper-key" };
 const dualEnv: AiEnv = { HYPER_API_KEY: "test-hyper-key", OPENROUTER_API_KEY: "test-or-key" };
 
 afterEach(() => {
+  setModelChainsForTest(undefined);
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -55,27 +57,11 @@ describe("getModelChain", () => {
     expect(chain[0]?.providers).toEqual(["Xiaomi", "NovitaAI"]);
   });
 
-  it("reads from MODEL_CONFIG env var", () => {
-    const env: AiEnv = {
-      OPENROUTER_API_KEY: "key",
-      MODEL_CONFIG: JSON.stringify({ generation: [{ id: "custom/model" }] }),
-    };
-    const chain = getModelChain(env, "generation");
-    expect(chain[0]?.id).toBe("custom/model");
-  });
-
-  it("falls back to the default chains for roles an override leaves out", () => {
-    const env: AiEnv = {
-      OPENROUTER_API_KEY: "key",
-      MODEL_CONFIG: JSON.stringify({ generation: [{ id: "custom/model" }] }),
-    };
-    expect(getModelChain(env, "summarization")).toEqual(getModelChain(baseEnv, "summarization"));
-    expect(getModelChain(env, "vision")).toEqual(getModelChain(baseEnv, "vision"));
-  });
-
-  it("falls back to the default chains when MODEL_CONFIG is not valid JSON", () => {
-    const env: AiEnv = { OPENROUTER_API_KEY: "key", MODEL_CONFIG: "{not json" };
-    expect(getModelChain(env, "generation")).toEqual(getModelChain(baseEnv, "generation"));
+  it("pins chains through the test seam, leaving other roles on the defaults", () => {
+    setModelChainsForTest({ generation: [{ id: "custom/model" }] });
+    expect(getModelChain(baseEnv, "generation")[0]?.id).toBe("custom/model");
+    setModelChainsForTest(undefined);
+    expect(getModelChain(baseEnv, "generation")[0]?.id).not.toBe("custom/model");
   });
 
   it("routes generation and summarization through Charm Hyper when HYPER_API_KEY is set", () => {
@@ -395,11 +381,8 @@ describe("selectModel", () => {
   });
 
   it("falls back to the primary model when a role's chain is empty", () => {
-    const env: AiEnv = {
-      OPENROUTER_API_KEY: "key",
-      MODEL_CONFIG: JSON.stringify({ generation: [] }),
-    };
-    expect(selectModel(env)).toMatchObject({ modelId: "deepseek/deepseek-v4.1-flash-1017" });
+    setModelChainsForTest({ generation: [] });
+    expect(selectModel(baseEnv)).toMatchObject({ modelId: "deepseek/deepseek-v4.1-flash-1017" });
   });
 
   it("picks vision model for vision role", () => {

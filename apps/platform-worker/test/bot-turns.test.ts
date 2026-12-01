@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { setModelChainsForTest } from "@xenoblade/ai";
 import type * as Ai from "ai";
 import { generateText } from "ai";
 import type { GenerationRequest, IndexedMessageUpsert } from "@xenoblade/contracts";
@@ -222,13 +223,10 @@ describe("generation stores bot turns", () => {
   });
   afterEach(() => vi.restoreAllMocks());
 
-  const env = (db = createTestD1()) =>
-    ({
-      DB: db,
-      INTERNAL_API_TOKEN: "t",
-      OPENROUTER_API_KEY: "k",
-      MODEL_CONFIG: JSON.stringify({ generation: [{ id: "test/primary" }] }),
-    }) as Env;
+  const env = (db = createTestD1()) => {
+    setModelChainsForTest({ generation: [{ id: "test/primary" }] });
+    return { DB: db, INTERNAL_API_TOKEN: "t", OPENROUTER_API_KEY: "k" } as Env;
+  };
 
   const req = (overrides: Partial<GenerationRequest> = {}): GenerationRequest => ({
     messageId: "m1",

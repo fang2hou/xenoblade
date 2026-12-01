@@ -3,7 +3,12 @@ import { APICallError, generateText } from "ai";
 import { MockLanguageModelV3 } from "ai/test";
 import type * as Ai from "ai";
 import type * as AiPackage from "@xenoblade/ai";
-import { createModel, GENERATION_LIMITS, type ModelConfig } from "@xenoblade/ai";
+import {
+  createModel,
+  GENERATION_LIMITS,
+  setModelChainsForTest,
+  type ModelConfig,
+} from "@xenoblade/ai";
 import type {
   GenerationRequest,
   GenerationResult,
@@ -35,7 +40,6 @@ vi.mock("@xenoblade/ai", async (importOriginal) => {
 vi.mock("../src/tools/mcp-clients", () => ({
   connectMcpServers: async () => ({
     tools: {
-      context7_resolve_library_id: {},
       github_search: {},
       "artificial-analysis_aa_language_models_free": {},
     },
@@ -50,7 +54,6 @@ const CALLED_TOOLS = [
   "read_url",
   "vision_describe",
   "memory_list",
-  "context7_resolve_library_id",
   "github_search",
   "artificial-analysis_aa_language_models_free",
 ];
@@ -83,12 +86,12 @@ function sentMessages(): Ai.ModelMessage[] {
 }
 
 function makeEnv(generation: ModelConfig[], db = createTestD1()): Env {
+  setModelChainsForTest({ generation });
   return {
     DB: db,
     INTERNAL_API_TOKEN: "test-internal-token",
     OPENROUTER_API_KEY: "test-key",
     ARTIFICIAL_ANALYSIS_API_KEY: "test-key",
-    MODEL_CONFIG: JSON.stringify({ generation }),
   } as Env;
 }
 
@@ -131,6 +134,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  setModelChainsForTest(undefined);
   vi.restoreAllMocks();
 });
 
@@ -221,7 +225,6 @@ describe("generate tool audit", () => {
       { tool_name: "read_url", server: "builtin" },
       { tool_name: "vision_describe", server: "builtin" },
       { tool_name: "memory_list", server: "builtin" },
-      { tool_name: "context7_resolve_library_id", server: "context7" },
       { tool_name: "github_search", server: "github" },
       {
         tool_name: "artificial-analysis_aa_language_models_free",

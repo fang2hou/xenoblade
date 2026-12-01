@@ -3,12 +3,6 @@
 interface Env {
   DB: D1Database;
   BROWSER: Fetcher;
-  /**
-   * JSON: partial Record<ModelRole, ModelConfig[]>. Not set by
-   * `wrangler.jsonc` — the chains in `packages/ai` apply unless a role is
-   * overridden here.
-   */
-  MODEL_CONFIG?: string;
   /** Charm Hyper API key; when set, DeepSeek generation/summarization defaults route via Charm Hyper. */
   HYPER_API_KEY?: string;
   OPENROUTER_API_KEY?: string;

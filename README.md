@@ -102,7 +102,7 @@ See [DEVELOPMENT.md](./DEVELOPMENT.md) for the full local setup, validation, and
 ### External services
 
 - Required: Discord application, Cloudflare (Workers and D1), Charm Hyper and/or OpenRouter, and a self-hosted Docker host with a container registry for the runtime.
-- Optional: Brave Search/Answer APIs and remote MCP servers (Context7, GitHub, Artificial Analysis).
+- Optional: Brave Search/Answer APIs and remote MCP servers (GitHub, Artificial Analysis).
 
 </details>
 
