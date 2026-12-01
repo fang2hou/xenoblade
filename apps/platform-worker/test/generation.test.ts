@@ -209,6 +209,35 @@ describe("generate model options", () => {
     }>();
     expect(row).toEqual({ model: "deepseek-v4.1-flash-1017", cache_read_tokens: 10 });
   });
+
+  it("counts the tokens of a failed attempt and of the fallback in the reported usage", async () => {
+    const env = {
+      DB: createTestD1(),
+      INTERNAL_API_TOKEN: "test-internal-token",
+      HYPER_API_KEY: "test-hyper-key",
+      ARTIFICIAL_ANALYSIS_API_KEY: "test-key",
+    } as Env;
+    vi.mocked(generateText)
+      .mockImplementationOnce(async (options) => {
+        await options.onStepEnd?.({
+          usage: { inputTokens: 100, outputTokens: 7, inputTokenDetails: {} },
+        } as never);
+        throw new Error("primary died mid-run");
+      })
+      .mockResolvedValueOnce({
+        text: "Fallback answer.",
+        usage: { inputTokens: 15, outputTokens: 20, inputTokenDetails: {} },
+        toolResults: [],
+        steps: [{}],
+      } as unknown as Ai.GenerateTextResult<Ai.ToolSet, never, never>);
+
+    const result = await generate(env, request());
+
+    expect(result).toMatchObject({
+      status: "completed",
+      usage: { model: "deepseek-v4.1-flash-1017", inputTokens: 115, outputTokens: 27 },
+    });
+  });
 });
 
 describe("generate tool audit", () => {

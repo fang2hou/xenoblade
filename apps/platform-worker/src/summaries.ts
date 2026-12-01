@@ -1,7 +1,13 @@
 import { generateText } from "ai";
 import type { GenerationRequest, HistoryMessage } from "@xenoblade/contracts";
 
-import { createModel, getModelChain, resolveMaxOutputTokens } from "@xenoblade/ai";
+import {
+  ChainNext,
+  createModel,
+  getModelChain,
+  resolveMaxOutputTokens,
+  runChain,
+} from "@xenoblade/ai";
 
 import { isWithinContext, type ContextDecision } from "./context";
 import { SUMMARY_POLICY } from "./context-policy";
@@ -181,33 +187,39 @@ async function summarize(
   messages: readonly HistoryMessage[],
 ): Promise<string | null> {
   const prompt = foldPrompt(previous, messages);
-  const deadline = Date.now() + SUMMARY_POLICY.deadlineMs;
-  for (const config of getModelChain(env, "summarization")) {
-    const remainingMs = deadline - Date.now();
-    if (remainingMs <= 0) break;
-    try {
-      const result = await generateText({
-        model: createModel(env, config),
-        system: FOLD_SYSTEM,
-        prompt,
-        maxOutputTokens: resolveMaxOutputTokens(config, SUMMARY_POLICY.maxOutputTokens),
-        maxRetries: 0,
-        timeout: remainingMs,
-        ...(config.temperature !== undefined ? { temperature: config.temperature } : {}),
-      });
-      const text = Array.from(result.text.trim()).slice(0, SUMMARY_POLICY.maxChars).join("");
-      if (text !== "") return text;
-    } catch (error) {
-      console.log(
-        JSON.stringify({
-          event: "summary_model_error",
-          model: config.id,
-          error: error instanceof Error ? error.name : typeof error,
-        }),
-      );
-    }
+  try {
+    const { value } = await runChain({
+      chain: getModelChain(env, "summarization"),
+      deadlineAt: Date.now() + SUMMARY_POLICY.deadlineMs,
+      minAttemptMs: 1,
+      deadlineError: () => new Error("summary deadline"),
+      attempt: async ({ config, remainingMs }) => {
+        const result = await generateText({
+          model: createModel(env, config),
+          system: FOLD_SYSTEM,
+          prompt,
+          maxOutputTokens: resolveMaxOutputTokens(config, SUMMARY_POLICY.maxOutputTokens),
+          maxRetries: 0,
+          timeout: remainingMs,
+          ...(config.temperature !== undefined ? { temperature: config.temperature } : {}),
+        });
+        const text = Array.from(result.text.trim()).slice(0, SUMMARY_POLICY.maxChars).join("");
+        if (text === "") throw new ChainNext(new Error("empty summary"));
+        return text;
+      },
+      onFailure: ({ attempt, error }) =>
+        console.log(
+          JSON.stringify({
+            event: "summary_model_error",
+            model: attempt.config.id,
+            error: error instanceof Error ? error.name : typeof error,
+          }),
+        ),
+    });
+    return value;
+  } catch {
+    return null;
   }
-  return null;
 }
 
 /**

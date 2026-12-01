@@ -1,7 +1,7 @@
 import { generateText, jsonSchema, tool } from "ai";
 import type { Tool } from "ai";
 
-import { getModelChain, resolveMaxOutputTokens, selectModel } from "@xenoblade/ai";
+import { createModel, getModelChain, resolveMaxOutputTokens, runChain } from "@xenoblade/ai";
 
 import { isUrlSafe } from "./ssrf";
 
@@ -49,6 +49,9 @@ function stripHtml(html: string): string {
  * SSRF-unsafe URLs are rejected before any network call. All failures return a
  * structured error — the tool never throws.
  */
+/** Total budget for compressing one page across the summarization chain. */
+const READ_URL_COMPRESS_DEADLINE_MS = 30_000;
+
 export function createReadUrlTool(env: Env): Tool {
   return tool({
     description:
@@ -107,18 +110,22 @@ export function createReadUrlTool(env: Env): Tool {
       // Compress long content via the summarization model.
       if (truncated.length > READ_URL_CONTENT_THRESHOLD) {
         try {
-          const summaryConfig = getModelChain(env, "summarization")[0];
-          const summary = await generateText({
-            model: selectModel(env, { role: "summarization" }),
-            prompt:
-              "Extract key facts from this page. Preserve numbers, dates, names. " +
-              "Remove ads/navigation. Output markdown.\n\n" +
-              truncated,
-            maxOutputTokens: resolveMaxOutputTokens(
-              summaryConfig,
-              READ_URL_SUMMARY_MAX_OUTPUT_TOKENS,
-            ),
-            timeout: 30_000,
+          const { value: summary } = await runChain({
+            chain: getModelChain(env, "summarization"),
+            deadlineAt: Date.now() + READ_URL_COMPRESS_DEADLINE_MS,
+            minAttemptMs: 1_000,
+            deadlineError: () => new Error("compression deadline"),
+            attempt: ({ config, remainingMs }) =>
+              generateText({
+                model: createModel(env, config),
+                prompt:
+                  "Extract key facts from this page. Preserve numbers, dates, names. " +
+                  "Remove ads/navigation. Output markdown.\n\n" +
+                  truncated,
+                maxOutputTokens: resolveMaxOutputTokens(config, READ_URL_SUMMARY_MAX_OUTPUT_TOKENS),
+                maxRetries: 0,
+                timeout: remainingMs,
+              }),
           });
           if (summary.text.trim()) {
             return {
