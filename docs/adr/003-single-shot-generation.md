@@ -71,7 +71,7 @@ A summon in a server is answered in a thread the bot keeps following, and a repl
 
 ### Auto-started threads
 
-1. A direct or watched-role mention in a regular server text channel is answered in a public thread started on the mentioning message, archived after one day of inactivity. **No thread is started unless the Worker would answer there**: the Runtime asks the generation gate first (`POST /internal/v1/threads/allowed` — the guild's switch and the channel allowlist, as `generate` reads them), so a disabled guild or a channel off the allowlist gets no empty thread; when the gate says nothing at all, the summon is answered and no thread is started. Nor is one started where the bot could not post in it, and a thread already on the message is used only if it is open and sendable for the bot. When the thread cannot be had — the bot lacks the permission, the thread on the message is locked or was started by someone else, or Discord fails — the summon is answered in the channel as before; nothing is lost but the thread.
+1. A direct or watched-role mention in a regular server text channel is answered in a public thread started on the mentioning message, archived after one day of inactivity. _(Amended 2026-12-01, ADR-018: the generation gate and `POST /internal/v1/threads/allowed` are removed — the Worker answers every channel.)_ No thread is started where the bot could not post in it, and a thread already on the message is used only if it is open and sendable for the bot. When the thread cannot be had — the bot lacks the permission, the thread on the message is locked or was started by someone else, or Discord fails — the summon is answered in the channel as before; nothing is lost but the thread.
 2. The thread's **first turn carries its anchors**: the parent channel's messages **older than the summon** (at most 20, asked for by the summon's own id), read before the thread is started. Nothing posted after the summon is taken for what the thread was started from. The Worker places the anchors ahead of the thread's own history, each message once, under the same reset watermark (`resetAt`, ADR-014) and the same context budgets as any history — so a long thread history crowds out the oldest anchors first. Later turns carry none; the thread's own conversation takes over.
 3. The container of a started thread is its own (`discord:<guild>:<parent>:<thread>`), with its own queue and budget. The mention stays in the channel and is indexed there like any message.
 
@@ -107,7 +107,7 @@ A summon in a server is answered in a thread the bot keeps following, and a repl
 
 ## Amendment (2026-12-01)
 
-Thread anchors (Amendment 2026-11-25, Auto-started threads §2) are no longer one-shot. Superseded by [ADR-017](./017-context-assembly.md) for every guild generation (DMs keep the earlier window):
+Thread anchors (Amendment 2026-11-25, Auto-started threads §2) are no longer one-shot. Superseded by [ADR-017](./017-context-assembly.md) for every guild generation (including DMs):
 
 1. Every turn re-reads the parent channel's messages older than the thread's start, not only the first. The cursor is the thread's own id — a snowflake, so its start time (for a thread started from a message, that message's id) — and nothing is stored: no message text, and no new column.
 2. Parent context shares the generation's token budget (at most 15%, shrinking as the thread's own history fills the window) instead of "crowding out the oldest anchors first" under message-count limits.

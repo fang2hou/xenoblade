@@ -38,7 +38,7 @@ The self-hosted `discord.js` runtime owns the Discord Gateway, REST API, and int
 
 ### `2` Conversation, Threads, and Guild History
 
-Mentions in text channels open auto-followed discussion threads gated by a deterministic filter and a semantic relevance check, while a rolling 90-day D1 FTS5 index lets the assistant search public allowlisted guild channels. Replies automatically follow the conversation language and fall back to a `reply.md` attachment when long outputs would flood a channel.
+Mentions in text channels open auto-followed discussion threads gated by a deterministic filter and a semantic relevance check, while a rolling 90-day D1 FTS5 index lets the assistant search public guild channels. Replies automatically follow the conversation language and fall back to a `reply.md` attachment when long outputs would flood a channel.
 
 ### `3` Web Search, Page Reading, Vision, and MCP
 
