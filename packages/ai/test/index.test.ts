@@ -9,6 +9,7 @@ import {
   composeSystemPrompt,
   getModelChain,
   createModel,
+  resolveModelRef,
   HYPER_BASE_URL,
   setModelChainsForTest,
   type AiEnv,
@@ -359,6 +360,105 @@ describe("createModel", () => {
 
     expect(bodies[0]?.max_tokens).toBe(262_144);
     expect(bodies[0]?.reasoning_effort).toBe("low");
+  });
+});
+
+async function captureBody(model: ReturnType<typeof createModel>, maxOutputTokens: number) {
+  const bodies: Array<Record<string, unknown>> = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      bodies.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+      return Response.json({
+        id: "chatcmpl-1",
+        object: "chat.completion",
+        created: 1_795_610_002,
+        model: "m",
+        choices: [
+          { index: 0, message: { role: "assistant", content: "OK" }, finish_reason: "stop" },
+        ],
+        usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+      });
+    }),
+  );
+  await generateText({ model, prompt: "Hi", maxOutputTokens });
+  return bodies[0] ?? {};
+}
+
+describe("model registry", () => {
+  it("splits a registry-style id into provider and model, and keeps the legacy shape", () => {
+    expect(resolveModelRef({ id: "hyper:deepseek-v4.1-flash-1017" })).toEqual({
+      provider: "hyper",
+      modelId: "deepseek-v4.1-flash-1017",
+    });
+    expect(resolveModelRef({ id: "openrouter:deepseek/deepseek-v4-flash-0731" })).toEqual({
+      provider: "openrouter",
+      modelId: "deepseek/deepseek-v4-flash-0731",
+    });
+    expect(resolveModelRef({ id: "deepseek-v4.1-flash-1017", provider: "hyper" })).toEqual({
+      provider: "hyper",
+      modelId: "deepseek-v4.1-flash-1017",
+    });
+    expect(resolveModelRef({ id: "openai/gpt-transcribe" })).toEqual({
+      provider: "openrouter",
+      modelId: "openai/gpt-transcribe",
+    });
+  });
+
+  it("clamps through the model table for registry-style ids too", () => {
+    expect(getModelMaxOutputTokens({ id: "hyper:deepseek-v4.1-flash-1017" })).toBe(262_144);
+  });
+
+  it("throws for a registry-style id whose provider key is missing", () => {
+    expect(() => createModel(baseEnv, { id: "hyper:deepseek-v4.1-flash-1017" })).toThrow(
+      /HYPER_API_KEY/,
+    );
+  });
+
+  it("sends the same Charm Hyper body for the legacy and the registry-style config", async () => {
+    const legacy = await captureBody(
+      createModel(hyperOnlyEnv, {
+        id: "deepseek-v4.1-flash-1017",
+        provider: "hyper",
+        thinking: "low",
+      }),
+      999_999,
+    );
+    const registry = await captureBody(
+      createModel(hyperOnlyEnv, { id: "hyper:deepseek-v4.1-flash-1017", thinking: "low" }),
+      999_999,
+    );
+    expect(registry).toEqual(legacy);
+    expect(legacy).toMatchObject({
+      model: "deepseek-v4.1-flash-1017",
+      reasoning_effort: "low",
+      max_tokens: 262_144,
+    });
+  });
+
+  it("sends OpenRouter session id, provider routing, and reasoning in the request body", async () => {
+    const body = await captureBody(
+      createModel(
+        baseEnv,
+        { id: "deepseek/deepseek-v4-flash-0731", providers: ["DeepSeek", "NovitaAI"], thinking: 3 },
+        "xenoblade:c1",
+      ),
+      1000,
+    );
+    expect(body).toMatchObject({
+      model: "deepseek/deepseek-v4-flash-0731",
+      session_id: "xenoblade:c1",
+      provider: { order: ["DeepSeek", "NovitaAI"], allow_fallbacks: true },
+      reasoning: { effort: 3 },
+      max_tokens: 1000,
+    });
+  });
+
+  it("adds no per-model options when a config asks for none", async () => {
+    const body = await captureBody(createModel(baseEnv, { id: "test/model" }), 1000);
+    expect(body).not.toHaveProperty("session_id");
+    expect(body).not.toHaveProperty("provider");
+    expect(body).not.toHaveProperty("reasoning");
   });
 });
 

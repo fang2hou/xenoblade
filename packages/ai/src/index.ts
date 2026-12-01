@@ -1,6 +1,6 @@
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import { createOpenRouter } from "@openrouter/ai-sdk-provider";
-import type { LanguageModel } from "ai";
+import { createProviderRegistry, wrapLanguageModel, type LanguageModel } from "ai";
 
 // ── Model Configuration ───────────────────────────────────────────────────
 
@@ -99,8 +99,8 @@ export const MODEL_MAX_OUTPUT_TOKENS: Readonly<Record<string, number>> = {
 export function getModelMaxOutputTokens(
   config: Pick<ModelConfig, "id" | "provider">,
 ): number | undefined {
-  const provider = config.provider ?? "openrouter";
-  return MODEL_MAX_OUTPUT_TOKENS[`${provider}:${config.id}`];
+  const { provider, modelId } = resolveModelRef(config);
+  return MODEL_MAX_OUTPUT_TOKENS[`${provider}:${modelId}`];
 }
 
 /**
@@ -179,58 +179,105 @@ export function getModelChain(env: AiEnv, role: ModelRole): ModelConfig[] {
   return chainOverride?.[role] ?? defaultChainsForEnv(env)[role] ?? [];
 }
 
+const PROVIDER_PREFIXES: readonly ModelProvider[] = ["hyper", "openrouter"];
+
+/**
+ * Split a config into its provider and bare model id. A registry-style id
+ * (`hyper:deepseek-...`, `openrouter:vendor/model`) carries its provider; the
+ * `{ id, provider }` shape the default chains use stays valid.
+ */
+export function resolveModelRef(config: Pick<ModelConfig, "id" | "provider">): {
+  provider: ModelProvider;
+  modelId: string;
+} {
+  for (const prefix of PROVIDER_PREFIXES) {
+    if (config.id.startsWith(`${prefix}:`)) {
+      return { provider: prefix, modelId: config.id.slice(prefix.length + 1) };
+    }
+  }
+  return { provider: config.provider ?? "openrouter", modelId: config.id };
+}
+
+/** Registry of the direct providers whose API keys are configured. */
+export function createRegistry(env: AiEnv) {
+  const hyperKey = env.HYPER_API_KEY?.trim();
+  const openRouterKey = env.OPENROUTER_API_KEY?.trim();
+  return createProviderRegistry({
+    ...(hyperKey
+      ? {
+          hyper: createOpenAICompatible({
+            name: "hyper",
+            baseURL: HYPER_BASE_URL,
+            apiKey: hyperKey,
+            includeUsage: true,
+            // Backstop for the per-call clamp: a body above a model's verified
+            // ceiling is a 400 upstream, whatever produced it.
+            transformRequestBody: clampBodyToCeiling,
+          }),
+        }
+      : {}),
+    ...(openRouterKey ? { openrouter: createOpenRouter({ apiKey: openRouterKey }) } : {}),
+  });
+}
+
+function clampBodyToCeiling(body: Record<string, unknown>): Record<string, unknown> {
+  const ceiling =
+    typeof body.model === "string"
+      ? getModelMaxOutputTokens({ id: body.model, provider: "hyper" })
+      : undefined;
+  if (ceiling === undefined) return body;
+  const next = { ...body };
+  for (const key of ["max_tokens", "max_completion_tokens"]) {
+    const value = next[key];
+    if (typeof value === "number" && value > ceiling) next[key] = ceiling;
+  }
+  return next;
+}
+
+type JSONValue = string | number | boolean | null | JSONValue[] | { [key: string]: JSONValue };
+type ModelProviderOptions = Record<string, Record<string, JSONValue>>;
+
+/** Per-model request options, sent as `providerOptions` on every call of the model. */
+function providerOptionsFor(
+  config: ModelConfig,
+  provider: ModelProvider,
+  sessionId: string | undefined,
+): ModelProviderOptions | undefined {
+  if (provider === "hyper") {
+    return typeof config.thinking === "string"
+      ? { hyper: { reasoningEffort: config.thinking } }
+      : undefined;
+  }
+  const options: Record<string, JSONValue> = {};
+  if (sessionId) options.session_id = sessionId;
+  if (config.providers) options.provider = { order: config.providers, allow_fallbacks: true };
+  if (config.thinking !== undefined) options.reasoning = { effort: config.thinking };
+  return Object.keys(options).length > 0 ? { openrouter: options } : undefined;
+}
+
 /** Create a LanguageModel from a config via Charm Hyper or OpenRouter. */
 export function createModel(env: AiEnv, config: ModelConfig, sessionId?: string): LanguageModel {
-  const provider = config.provider ?? "openrouter";
-  if (provider === "hyper") {
-    const apiKey = env.HYPER_API_KEY?.trim();
-    if (!apiKey) {
-      throw new Error("HYPER_API_KEY is not configured");
-    }
-    const reasoningEffort = typeof config.thinking === "string" ? config.thinking : undefined;
-    const ceiling = getModelMaxOutputTokens(config);
-    return createOpenAICompatible({
-      name: "hyper",
-      baseURL: HYPER_BASE_URL,
-      apiKey,
-      includeUsage: true,
-      ...(reasoningEffort !== undefined || ceiling !== undefined
-        ? {
-            transformRequestBody: (body) => {
-              const next: Record<string, unknown> = { ...body };
-              if (reasoningEffort !== undefined) {
-                next.reasoning_effort = reasoningEffort;
-              }
-              if (ceiling !== undefined) {
-                if (typeof next.max_tokens === "number" && next.max_tokens > ceiling) {
-                  next.max_tokens = ceiling;
-                }
-                if (
-                  typeof next.max_completion_tokens === "number" &&
-                  next.max_completion_tokens > ceiling
-                ) {
-                  next.max_completion_tokens = ceiling;
-                }
-              }
-              return next;
-            },
-          }
-        : {}),
-    }).chatModel(config.id);
+  const { provider, modelId } = resolveModelRef(config);
+  const keyName = provider === "hyper" ? "HYPER_API_KEY" : "OPENROUTER_API_KEY";
+  if (!hasKey(env[keyName])) {
+    throw new Error(`${keyName} is not configured`);
   }
-
-  if (!env.OPENROUTER_API_KEY) {
-    throw new Error("OPENROUTER_API_KEY is not configured");
-  }
-  const extraBody: Record<string, unknown> = {};
-  if (sessionId) extraBody.session_id = sessionId;
-  if (config.providers) {
-    extraBody.provider = { order: config.providers, allow_fallbacks: true };
-  }
-  if (config.thinking !== undefined) {
-    extraBody.reasoning = { effort: config.thinking };
-  }
-  return createOpenRouter({ apiKey: env.OPENROUTER_API_KEY, extraBody }).chat(config.id);
+  const registry = createRegistry(env);
+  const model =
+    provider === "hyper"
+      ? registry.languageModel(`hyper:${modelId}`)
+      : registry.languageModel(`openrouter:${modelId}`);
+  const providerOptions = providerOptionsFor(config, provider, sessionId);
+  if (providerOptions === undefined) return model;
+  return wrapLanguageModel({
+    model,
+    middleware: {
+      transformParams: async ({ params }) => ({
+        ...params,
+        providerOptions: { ...providerOptions, ...params.providerOptions },
+      }),
+    },
+  });
 }
 
 /** Pick the first model in the chain for the given role. */
