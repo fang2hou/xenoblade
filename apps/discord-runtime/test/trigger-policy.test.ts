@@ -14,6 +14,20 @@ const OWNER = "u1";
 /** Whether the bot follows the thread of every message in a test. */
 type IsFollowed = (threadId: string) => Promise<boolean>;
 
+/** Id of the message under test; its own timestamp is `NOW`. */
+const NOW = 1_000_000;
+
+interface PriorMessage {
+  id: string;
+  authorId: string;
+  bot: boolean;
+  content?: string;
+  /** Milliseconds before the message under test. */
+  ageMs?: number;
+  attachments?: number;
+  mentionsBot?: boolean;
+}
+
 /** A message as the summon matrix reads it. */
 function fakeMessage(
   options: {
@@ -33,13 +47,20 @@ function fakeMessage(
     /** Explicit message reference override (e.g. reply without repliedUser hint, or Forward). */
     reference?: { messageId: string; channelId?: string; type?: MessageReferenceType } | null;
     /** Referenced message returned when `channel.messages.fetch(id)` is called. */
-    referencedMessage?: { id: string; author: { id: string; bot: boolean } } | null;
+    referencedMessage?: {
+      id: string;
+      content?: string;
+      attachments?: Map<number, unknown>;
+      author: { id: string; bot: boolean };
+    } | null;
     /** Optional spy invoked whenever `channel.messages.fetch` is called. */
     onFetch?: () => void;
     /** The message mentions a watched role. */
     mentionsRole?: string;
     /** Earlier messages of the same channel, newest first. */
-    prior?: Array<{ id: string; authorId: string; bot: boolean }>;
+    prior?: PriorMessage[];
+    /** Attachments of the message itself. */
+    attachments?: number;
   } = {},
 ): Message {
   const users = new Map<string, { id: string }>();
@@ -48,12 +69,17 @@ function fakeMessage(
   const roles = new Map<string, { id: string }>();
   if (options.mentionsRole !== undefined)
     roles.set(options.mentionsRole, { id: options.mentionsRole });
-  const prior = (options.prior ?? []).map(
-    (message): [string, { id: string; author: { id: string; bot: boolean } }] => [
-      message.id,
-      { id: message.id, author: { id: message.authorId, bot: message.bot } },
-    ],
-  );
+  const prior = (options.prior ?? []).map((message): [string, unknown] => [
+    message.id,
+    {
+      id: message.id,
+      content: message.content ?? "",
+      createdTimestamp: NOW - (message.ageMs ?? 10_000),
+      author: { id: message.authorId, bot: message.bot },
+      attachments: new Map(Array.from({ length: message.attachments ?? 0 }, (_, i) => [i, {}])),
+      mentions: { users: new Map(message.mentionsBot ? [[BOT, { id: BOT }]] : []) },
+    },
+  ]);
   const repliedUser =
     options.repliedUserId !== undefined
       ? options.repliedUserId === null
@@ -79,6 +105,8 @@ function fakeMessage(
   const message = {
     id: "m1",
     content: options.content ?? "",
+    createdTimestamp: NOW,
+    attachments: new Map(Array.from({ length: options.attachments ?? 0 }, (_, i) => [i, {}])),
     type: options.type,
     author: { id: options.authorId ?? OWNER, bot: options.bot ?? false },
     webhookId: options.webhookId ?? null,
@@ -140,6 +168,137 @@ describe("evaluateTrigger", () => {
     ).toEqual({
       kind: "user-mention",
     });
+  });
+});
+
+describe("a mention-only message", () => {
+  const bare = `<@${BOT}>`;
+  const ids = (decision: Awaited<ReturnType<typeof evaluateTrigger>>) =>
+    decision?.fallbackMessages?.map((message) => message.id);
+
+  it("is addressed to the author's voice message sent just before it", async () => {
+    const decision = await evaluateTrigger(
+      fakeMessage({
+        mentionsBot: true,
+        content: bare,
+        prior: [{ id: "voice", authorId: OWNER, bot: false, attachments: 1, ageMs: 24_000 }],
+      }),
+      BOT,
+      [],
+    );
+    expect(ids(decision)).toEqual(["voice"]);
+  });
+
+  it("folds up to three of the author's messages, oldest first, skipping other people's", async () => {
+    const decision = await evaluateTrigger(
+      fakeMessage({
+        mentionsBot: true,
+        content: bare,
+        prior: [
+          { id: "d", authorId: OWNER, bot: false, content: "d", ageMs: 5_000 },
+          { id: "x", authorId: "u2", bot: false, content: "chatter", ageMs: 8_000 },
+          { id: "c", authorId: OWNER, bot: false, content: "c", ageMs: 10_000 },
+          { id: "b", authorId: OWNER, bot: false, attachments: 1, ageMs: 20_000 },
+          { id: "a", authorId: OWNER, bot: false, content: "a", ageMs: 30_000 },
+        ],
+      }),
+      BOT,
+      [],
+    );
+    expect(ids(decision)).toEqual(["b", "c", "d"]);
+  });
+
+  it("ignores the author's messages older than the window", async () => {
+    const decision = await evaluateTrigger(
+      fakeMessage({
+        mentionsBot: true,
+        content: bare,
+        prior: [{ id: "old", authorId: OWNER, bot: false, content: "hi", ageMs: 5 * 60_000 }],
+      }),
+      BOT,
+      [],
+    );
+    expect(decision).toEqual({ kind: "user-mention" });
+  });
+
+  it("stops at a bot reply and at the author's earlier summon", async () => {
+    const afterBot = await evaluateTrigger(
+      fakeMessage({
+        mentionsBot: true,
+        content: bare,
+        prior: [
+          { id: "bot", authorId: "bot1", bot: true, content: "done", ageMs: 5_000 },
+          { id: "q", authorId: OWNER, bot: false, content: "question", ageMs: 10_000 },
+        ],
+      }),
+      BOT,
+      [],
+    );
+    expect(afterBot).toEqual({ kind: "user-mention" });
+
+    const afterSummon = await evaluateTrigger(
+      fakeMessage({
+        mentionsBot: true,
+        content: bare,
+        prior: [
+          { id: "s", authorId: OWNER, bot: false, content: bare, mentionsBot: true, ageMs: 5_000 },
+          { id: "q", authorId: OWNER, bot: false, content: "question", ageMs: 10_000 },
+        ],
+      }),
+      BOT,
+      [],
+    );
+    expect(afterSummon).toEqual({ kind: "user-mention" });
+  });
+
+  it("is addressed to the author's own message it replies to, however old", async () => {
+    const decision = await evaluateTrigger(
+      fakeMessage({
+        mentionsBot: true,
+        content: bare,
+        repliedUserId: OWNER,
+        reference: { messageId: "target", type: MessageReferenceType.Default },
+        referencedMessage: {
+          id: "target",
+          content: "",
+          attachments: new Map([[0, {}]]),
+          author: { id: OWNER, bot: false },
+        },
+        prior: [{ id: "recent", authorId: OWNER, bot: false, content: "other", ageMs: 5_000 }],
+      }),
+      BOT,
+      [],
+    );
+    expect(ids(decision)).toEqual(["target"]);
+  });
+
+  it("does not fold in somebody else's message it replies to", async () => {
+    const decision = await evaluateTrigger(
+      fakeMessage({
+        mentionsBot: true,
+        content: bare,
+        repliedUserId: "u2",
+        reference: { messageId: "target", type: MessageReferenceType.Default },
+        referencedMessage: { id: "target", content: "hi", author: { id: "u2", bot: false } },
+      }),
+      BOT,
+      [],
+    );
+    expect(decision).toEqual({ kind: "user-mention" });
+  });
+
+  it("works for a bare watched-role mention too", async () => {
+    const decision = await evaluateTrigger(
+      fakeMessage({
+        content: "<@&900>",
+        mentionsRole: "900",
+        prior: [{ id: "voice", authorId: OWNER, bot: false, attachments: 1 }],
+      }),
+      BOT,
+      ["900"],
+    );
+    expect(decision).toMatchObject({ kind: "role-mention" });
+    expect(ids(decision)).toEqual(["voice"]);
   });
 });
 
@@ -250,7 +409,7 @@ describe("evaluateThreadTrigger", () => {
   });
 
   it("keeps a bare mention's fallback message", async () => {
-    const prior = [{ id: "m0", authorId: OWNER, bot: false }];
+    const prior = [{ id: "m0", authorId: OWNER, bot: false, content: "look" }];
     const { isFollowed } = followed(true);
 
     const trigger = await evaluateThreadTrigger(
@@ -262,7 +421,7 @@ describe("evaluateThreadTrigger", () => {
 
     expect(trigger).toMatchObject({
       kind: "summon",
-      decision: { kind: "user-mention", fallbackMessage: { id: "m0" } },
+      decision: { kind: "user-mention", fallbackMessages: [{ id: "m0" }] },
     });
   });
 

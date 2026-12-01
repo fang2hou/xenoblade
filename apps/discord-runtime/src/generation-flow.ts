@@ -315,19 +315,36 @@ async function startSummonThread(
   };
 }
 
-/** The message a generation answers: the trigger event's identity, the fallback's words when there is one. */
+/**
+ * The message a generation answers: the trigger event's identity, and — for a
+ * mention-only message — the words and attachments of the messages it points
+ * at, plus anything attached to the mention itself.
+ */
 function messageTurn(message: Message, decision: TriggerDecision): Turn {
-  const effective = decision.fallbackMessage ?? message;
+  const folded = decision.fallbackMessages ?? [];
+  if (folded.length === 0) {
+    return {
+      messageId: message.id,
+      kind: decision.kind,
+      content: message.content,
+      fallback: false,
+      reference: buildReference(message),
+      attachments: mapAttachments(message.attachments),
+    };
+  }
   return {
     // messageId is the dedup key on the Worker — the trigger event (the
     // mention), not the fallback content source, so a bare mention that
     // re-uses a prior message still triggers.
     messageId: message.id,
     kind: decision.kind,
-    content: effective.content,
-    fallback: decision.fallbackMessage !== undefined,
+    content: folded
+      .map((entry) => entry.content.trim())
+      .filter((text) => text !== "")
+      .join("\n"),
+    fallback: true,
     reference: buildReference(message),
-    attachments: mapAttachments(effective.attachments),
+    attachments: [...folded, message].flatMap((entry) => mapAttachments(entry.attachments)),
   };
 }
 
