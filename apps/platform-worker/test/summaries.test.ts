@@ -86,7 +86,7 @@ function modelSays(text: string) {
   } as unknown as Ai.GenerateTextResult<Ai.ToolSet, never, never>);
 }
 
-const env = (db: D1Database, flag: string | null = "on") =>
+const env = (db: D1Database) =>
   ({
     DB: db,
     INTERNAL_API_TOKEN: "t",
@@ -95,7 +95,6 @@ const env = (db: D1Database, flag: string | null = "on") =>
       generation: [{ id: "test/primary" }],
       summarization: [{ id: "test/sum" }],
     }),
-    ...(flag === null ? {} : { CONTEXT_ASSEMBLY: flag }),
   }) as Env;
 
 const rows = async (db: D1Database) =>
@@ -319,7 +318,7 @@ describe("generation and summaries", () => {
     expect(lastMessage()).not.toContain("Planning the Friday release.");
   });
 
-  it("shows nothing while the flag is off, in a private channel, or after a truncation", async () => {
+  it("shows nothing in a private channel or after a truncation", async () => {
     const db = createTestD1();
     await putSummary(
       db,
@@ -328,11 +327,6 @@ describe("generation and summaries", () => {
       null,
       Date.now(),
     );
-    modelSays("ok");
-    await generate(env(db, null), request({ messageCreatedAt: undefined }));
-    expect(lastMessage()).not.toContain("Friday release");
-
-    vi.mocked(generateText).mockClear();
     modelSays("ok");
     await generate(
       env(db),
@@ -363,7 +357,7 @@ describe("generation and summaries", () => {
     expect((await getValidSummary(db, key, 0, Date.now()))?.summary).toBe("A running summary.");
   });
 
-  it("never folds in a DM, for the flag off, or in a channel that is not public", async () => {
+  it("never folds in a DM or in a channel that is not public", async () => {
     const big = "word ".repeat(400);
     const now = Date.now();
     const mk = () =>
@@ -371,7 +365,6 @@ describe("generation and summaries", () => {
         said(`h${i}`, 0, { text: big, createdAt: now - (60 - i) * MIN }),
       );
     const cases: Array<[string, Env, Partial<GenerationRequest>]> = [
-      ["flag off", env(createTestD1(), null), {}],
       ["private channel", env(createTestD1()), { publicChannelIds: ["other"] }],
       [
         "DM",

@@ -95,7 +95,7 @@ function toFlag(value: boolean | undefined): number | null {
  * Resolve runtime config for a scope/channel. Fail-closed: any D1 error
  * returns `enabled: false` so generation never runs against unreadable config.
  *
- * - DM scope ({@link DM_SCOPE}): reads `bot_config.dm_enabled` (missing ⇒ enabled).
+ * - DM scope ({@link DM_SCOPE}): always enabled; consent is the per-user opt-in (ADR-011).
  * - Guild scope: no `guild_config` row ⇒ enabled + all channels allowed.
  *   A non-null `allow_channels_json` restricts to the listed channel ids; a
  *   thread (`parentChannelId` set) is allowed when the thread or its parent
@@ -110,13 +110,7 @@ export async function getRuntimeConfig(
   const open: RuntimeConfig = { enabled: true, channelAllowed: true };
 
   try {
-    if (scopeId === DM_SCOPE) {
-      const row = await db
-        .prepare("SELECT value FROM bot_config WHERE key = 'dm_enabled'")
-        .first<{ value?: string }>();
-      const enabled = row?.value === undefined ? true : row.value === "1";
-      return { ...open, enabled };
-    }
+    if (scopeId === DM_SCOPE) return open;
 
     const guild = await readGuildConfig(db, scopeId);
     if (guild === null) {

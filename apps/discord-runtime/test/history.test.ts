@@ -36,13 +36,13 @@ function fakeChannel(messages: Array<Record<string, unknown>>): {
 }
 
 describe("fetchHistory", () => {
-  it("asks Discord for 50 messages", async () => {
+  it("asks Discord for a full page of 100 messages", async () => {
     const { channel, fetchLimits } = fakeChannel([]);
     await fetchHistory(channel);
-    expect(fetchLimits).toEqual([50]);
+    expect(fetchLimits).toEqual([100]);
   });
 
-  it("returns the 40 newest messages that have content, oldest first", async () => {
+  it("returns every message that has content, oldest first", async () => {
     // 60 messages; only the newest one and m30 are empty.
     const messages = Array.from({ length: 60 }, (_, i) => ({
       id: `m${i}`,
@@ -51,9 +51,9 @@ describe("fetchHistory", () => {
 
     const history = await fetchHistory(fakeChannel(messages).channel);
 
-    expect(history).toHaveLength(40);
+    expect(history).toHaveLength(58);
     expect(history.map((m) => m.id)).toEqual([
-      ...Array.from({ length: 11 }, (_, k) => `m${41 - k}`),
+      ...Array.from({ length: 29 }, (_, k) => `m${59 - k}`),
       ...Array.from({ length: 29 }, (_, k) => `m${29 - k}`),
     ]);
     expect(history.every((m) => m.text.trim() !== "")).toBe(true);
@@ -347,42 +347,16 @@ describe("fetchHistory", () => {
     expect(forumHistory.map((m) => m.id)).toEqual(["forum-post-1", "m2"]);
   });
 
-  it("skips fetchStarterMessage when the thread already fills the 40-message history window", async () => {
-    const fetchStarterMessage = vi.fn<() => Promise<unknown>>();
-    const fullMessages = Array.from({ length: 40 }, (_, i) => ({
-      id: `m${i}`,
-      content: `msg ${i}`,
-      author: { id: "u1", displayName: "User", username: "u1", bot: false },
-      member: null,
-      createdTimestamp: 10_000 - i,
-    }));
-    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test double standing in for a discord.js ThreadChannel
-    const thread = {
-      id: "busy-thread",
-      type: ChannelType.PublicThread,
-      isThread: () => true,
-      fetchStarterMessage,
-      messages: {
-        fetch: async () => new Map(fullMessages.map((m) => [m.id, m])),
-      },
-    } as unknown as ThreadChannel;
-
-    const history = await fetchHistory(thread);
-
-    expect(history).toHaveLength(40);
-    expect(fetchStarterMessage).not.toHaveBeenCalled();
-  });
-
-  it("asks Discord for a full page and returns it whole when the Worker budgets by tokens", async () => {
+  it("returns a full page whole", async () => {
     const { channel, fetchLimits } = fakeChannel(
       Array.from({ length: 100 }, (_, i) => ({ id: `m${i}` })),
     );
-    const history = await fetchHistory(channel, undefined, undefined, { wide: true });
+    const history = await fetchHistory(channel);
     expect(fetchLimits).toEqual([100]);
     expect(history).toHaveLength(100);
   });
 
-  it("keeps a public thread's starter however full the window is, when wide", async () => {
+  it("keeps a public thread's starter however full the window is", async () => {
     const stored = Array.from({ length: 100 }, (_, i) => ({
       id: `m${i}`,
       content: `text ${i}`,
@@ -406,11 +380,9 @@ describe("fetchHistory", () => {
       messages: { fetch: async () => new Map(stored.map((m) => [m.id, m])) },
     } as unknown as ThreadChannel;
 
-    const wide = await fetchHistory(thread, undefined, undefined, { wide: true });
-    expect(wide[0]?.id).toBe("t-start");
-    expect(wide).toHaveLength(101);
-    const narrow = await fetchHistory(thread);
-    expect(narrow.some((m) => m.id === "t-start")).toBe(false);
+    const history = await fetchHistory(thread);
+    expect(history[0]?.id).toBe("t-start");
+    expect(history).toHaveLength(101);
   });
 
   it("carries the message a reply answers", async () => {

@@ -107,7 +107,7 @@ A summon in a server is answered in a thread the bot keeps following, and a repl
 
 ## Amendment (2026-12-01)
 
-Thread anchors (Amendment 2026-11-25, Auto-started threads §2) are no longer one-shot. Superseded by [ADR-017](./017-context-assembly.md) for guilds with `CONTEXT_ASSEMBLY` enabled:
+Thread anchors (Amendment 2026-11-25, Auto-started threads §2) are no longer one-shot. Superseded by [ADR-017](./017-context-assembly.md) for every guild generation (DMs keep the earlier window):
 
 1. Every turn re-reads the parent channel's messages older than the thread's start, not only the first. The cursor is the thread's own id — a snowflake, so its start time (for a thread started from a message, that message's id) — and nothing is stored: no message text, and no new column.
 2. Parent context shares the generation's token budget (at most 15%, shrinking as the thread's own history fills the window) instead of "crowding out the oldest anchors first" under message-count limits.

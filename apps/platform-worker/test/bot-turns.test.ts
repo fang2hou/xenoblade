@@ -223,13 +223,12 @@ describe("generation stores bot turns", () => {
   });
   afterEach(() => vi.restoreAllMocks());
 
-  const env = (flag: string | undefined, db = createTestD1()) =>
+  const env = (db = createTestD1()) =>
     ({
       DB: db,
       INTERNAL_API_TOKEN: "t",
       OPENROUTER_API_KEY: "k",
       MODEL_CONFIG: JSON.stringify({ generation: [{ id: "test/primary" }] }),
-      ...(flag === undefined ? {} : { CONTEXT_ASSEMBLY: flag }),
     }) as Env;
 
   const req = (overrides: Partial<GenerationRequest> = {}): GenerationRequest => ({
@@ -251,8 +250,8 @@ describe("generation stores bot turns", () => {
 
   const stored = (e: Env) => count(e.DB, "kind = 'bot_turn'");
 
-  it("stores the reply when the guild's flag is on and the channel is public", async () => {
-    const e = env("on");
+  it("stores the reply when the channel is public", async () => {
+    const e = env();
     await generate(e, req());
     expect(await stored(e)).toBe(1);
     const row = await getIndexedMessageById(e.DB, {
@@ -265,7 +264,7 @@ describe("generation stores bot turns", () => {
   });
 
   it("stores a thread reply under its thread and parent", async () => {
-    const e = env("g1");
+    const e = env();
     await generate(
       e,
       req({
@@ -282,18 +281,16 @@ describe("generation stores bot turns", () => {
   });
 
   it.each([
-    ["the flag is unset", undefined, {}],
-    ["the flag names another guild", "g2", {}],
-    ["the channel is not public", "on", { publicChannelIds: ["other"] }],
-    ["the Runtime did not say what is public", "on", { publicChannelIds: undefined }],
-  ])("stores nothing when %s", async (_name, flag, overrides) => {
-    const e = env(flag);
+    ["the channel is not public", { publicChannelIds: ["other"] }],
+    ["the Runtime did not say what is public", { publicChannelIds: undefined }],
+  ])("stores nothing when %s", async (_name, overrides) => {
+    const e = env();
     await generate(e, req(overrides));
     expect(await stored(e)).toBe(0);
   });
 
   it("stores nothing in a DM", async () => {
-    const e = env("on");
+    const e = env();
     await generate(
       e,
       req({
@@ -307,7 +304,7 @@ describe("generation stores bot turns", () => {
   });
 
   it("stores nothing for a channel off the guild's allowlist", async () => {
-    const e = env("on");
+    const e = env();
     await e.DB.prepare(
       "INSERT INTO guild_config (guild_id, enabled, allow_channels_json) VALUES ('g1', 1, '[\"c2\"]')",
     ).run();

@@ -1495,12 +1495,6 @@ describe("followed-thread relevance filter (Layer 1 + Layer 2)", () => {
 });
 
 describe("context assembly (ADR-017)", () => {
-  function wideSetup(worker = fakeWorker()) {
-    const test = setup(worker);
-    const runtime: Runtime = { ...test.runtime, env: { ...env, contextAssembly: true } };
-    return { ...test, runtime };
-  }
-
   it("re-reads the parent channel's discussion on every later turn of a followed thread", async () => {
     const worker = fakeWorker();
     worker.sessions.set(THREAD, followed);
@@ -1508,7 +1502,7 @@ describe("context assembly (ADR-017)", () => {
     const thread = fakeChannel("thread");
     Object.defineProperty(thread.channel, "parent", { value: parent.channel });
     const message = fakeSummon({ id: "m2", channel: thread, content: "and then?" });
-    const test = wideSetup(worker);
+    const test = setup(worker);
     vi.mocked(fetchHistory).mockImplementation(async (channel) =>
       channel.id === THREAD ? historyOf("t1") : historyOf("p1", "p2"),
     );
@@ -1521,27 +1515,9 @@ describe("context assembly (ADR-017)", () => {
       history: historyOf("t1"),
       anchorHistory: historyOf("p1", "p2"),
     });
-    const reads = vi.mocked(fetchHistory).mock.calls.map((call) => [call[0].id, call[2], call[3]]);
-    expect(reads).toContainEqual([THREAD, undefined, { wide: true }]);
-    expect(reads).toContainEqual([CHANNEL, THREAD, undefined]);
-  });
-
-  it("sends no parent discussion while the flag is off", async () => {
-    const worker = fakeWorker();
-    worker.sessions.set(THREAD, followed);
-    const parent = fakeChannel("text");
-    const thread = fakeChannel("thread");
-    Object.defineProperty(thread.channel, "parent", { value: parent.channel });
-    const message = fakeSummon({ id: "m2", channel: thread, content: "and then?" });
-    const test = setup(worker);
-    vi.mocked(fetchHistory).mockReset();
-    vi.mocked(fetchHistory).mockResolvedValue(historyOf("t1"));
-
-    await handleMessageCreate(message, test.client, test.runtime);
-    await test.tasks[0]?.run();
-
-    expect(requestSent()).not.toHaveProperty("anchorHistory");
-    expect(vi.mocked(fetchHistory).mock.calls.map((call) => call[0].id)).not.toContain(CHANNEL);
+    const reads = vi.mocked(fetchHistory).mock.calls.map((call) => [call[0].id, call[2]]);
+    expect(reads).toContainEqual([THREAD, undefined]);
+    expect(reads).toContainEqual([CHANNEL, THREAD]);
   });
 
   it("labels one account the same in the history and the request", async () => {
@@ -1549,7 +1525,7 @@ describe("context assembly (ADR-017)", () => {
     worker.sessions.set(THREAD, followed);
     const thread = fakeChannel("thread");
     const message = fakeSummon({ id: "m2", channel: thread, content: "me again" });
-    const test = wideSetup(worker);
+    const test = setup(worker);
     vi.mocked(fetchHistory).mockResolvedValue([
       { ...historyOf("h1")[0]!, authorName: "global_name" },
     ]);
@@ -1563,21 +1539,20 @@ describe("context assembly (ADR-017)", () => {
 });
 
 describe("reporting a posted reply for the history index (ADR-017)", () => {
-  function withLinks(contextAssembly: boolean) {
+  function withLinks() {
     const test = setup();
     const linkBotReply = vi.fn<
       (guildId: string, trigger: string, ids: readonly string[]) => Promise<void>
     >(async () => undefined);
     const runtime: Runtime = {
       ...test.runtime,
-      env: { ...env, contextAssembly },
       historyIngest: { linkBotReply },
     };
     return { ...test, runtime, linkBotReply };
   }
 
   it("tells the index which messages the reply became", async () => {
-    const test = withLinks(true);
+    const test = withLinks();
     const parent = fakeChannel("text");
     await handleMessageCreate(
       fakeSummon({ channel: parent, mentionsBot: true }),
@@ -1588,18 +1563,6 @@ describe("reporting a posted reply for the history index (ADR-017)", () => {
     expect(test.linkBotReply).toHaveBeenCalledTimes(1);
     expect(test.linkBotReply.mock.calls[0]?.slice(0, 2)).toEqual([GUILD, "m1"]);
     expect(test.linkBotReply.mock.calls[0]?.[2]).toHaveLength(1);
-  });
-
-  it("reports nothing while the flag is off", async () => {
-    const test = withLinks(false);
-    const parent = fakeChannel("text");
-    await handleMessageCreate(
-      fakeSummon({ channel: parent, mentionsBot: true }),
-      test.client,
-      test.runtime,
-    );
-    await test.tasks[0]?.run();
-    expect(test.linkBotReply).not.toHaveBeenCalled();
   });
 });
 

@@ -21,6 +21,13 @@ describe("getRuntimeConfig channel allowlist", () => {
     });
   });
 
+  it("keeps a DM enabled without reading any config", async () => {
+    const db = {
+      prepare: () => Promise.reject(new Error("unexpected read")),
+    } as unknown as D1Database;
+    expect(await getRuntimeConfig(db, "dm", "1")).toEqual({ enabled: true, channelAllowed: true });
+  });
+
   it("allows no channel under an empty allowlist, thread or not", async () => {
     const db = await guildAllowing([]);
     expect(await getRuntimeConfig(db, "g1", "c1")).toMatchObject({ channelAllowed: false });

@@ -17,7 +17,7 @@ A `chat_optin` flag in `user_settings` (default `0`), toggled via `/chat on` / `
 
 ### 2. Control-plane routing priority is absolute
 
-Command dispatch happens before any opt-in consideration. `/help`, `/persona`, `/preference`, `/memory`, `/chat`, and `/learn` always work — including `/chat off` itself — regardless of chat state. Only DM text matching no command is eligible for generation, and then only for opted-in users. A global operator kill switch (`bot_config.dm_enabled`) disables all DM generation independently of per-user flags.
+Command dispatch happens before any opt-in consideration. `/help`, `/persona`, `/preference`, `/memory`, `/chat`, and `/learn` always work — including `/chat off` itself — regardless of chat state. Only DM text matching no command is eligible for generation, and then only for opted-in users. _Amendment (2026-12-01):_ the global operator kill switch (`bot_config.dm_enabled`) is removed — it was never set in production, and the per-user opt-in is the only DM gate. The `bot_config` table stays until a migration drops it.
 
 ### 3. DM-isolated context scope, enforced by keys
 
@@ -65,7 +65,7 @@ DM generations flow through the identical `/internal/v1/generations` pipeline: s
 
 **Negative:** two routing branches in the DM handler; the opt-in settings read adds one Worker round trip per non-command DM message; DM context exists only as Discord-side history plus a reset timestamp — once Discord's history expires, older DM context is gone.
 
-**Neutral:** `bot_config.dm_enabled` semantics become "DM chat globally allowed for opted-in users" while still failing closed; the DM scope reuses the pre-existing `"dm"` sentinel.
+**Neutral:** the DM scope reuses the pre-existing `"dm"` sentinel; its runtime config is always enabled (amendment 2026-12-01).
 
 ## Review Triggers
 
