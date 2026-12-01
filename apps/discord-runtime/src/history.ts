@@ -10,6 +10,8 @@ import type { HistoryMessage } from "@xenoblade/contracts";
 
 /** Page size when fetching recent messages from Discord. */
 const FETCH_LIMIT = 50;
+/** Discord's page ceiling, used when the Worker budgets the window by tokens (ADR-017). */
+const WIDE_FETCH_LIMIT = 100;
 /**
  * Maximum number of messages returned to the Worker — the Worker's own
  * context budget keeps at most 40, so nothing fetched is left unused because
@@ -36,19 +38,23 @@ export async function fetchHistory(
   channel: TextChannel | ThreadChannel | DMChannel,
   limit: number = FETCH_LIMIT,
   before?: Snowflake,
+  options: { wide?: boolean } = {},
 ): Promise<HistoryMessage[]> {
+  const wide = options.wide === true;
+  const returnLimit = wide ? WIDE_FETCH_LIMIT : RETURN_LIMIT;
   const fetched = await channel.messages.fetch({
-    limit,
+    limit: wide && limit === FETCH_LIMIT ? WIDE_FETCH_LIMIT : limit,
     ...(before === undefined ? {} : { before }),
   });
 
   const recent = [...fetched.values()]
     .filter((msg) => msg.content.trim() !== "")
-    .slice(0, RETURN_LIMIT)
+    .slice(0, returnLimit)
     .toReversed()
     .map(toHistoryMessage);
 
-  if (before === undefined && recent.length < RETURN_LIMIT && canFetchStarter(channel)) {
+  // With the Worker budgeting by tokens the starter is always wanted; the earlier window only had room for it when short.
+  if (before === undefined && (wide || recent.length < returnLimit) && canFetchStarter(channel)) {
     const alreadyPresent = recent.some((entry) => entry.id === channel.id);
     if (!alreadyPresent) {
       const starter = await fetchStarterSafely(channel);
@@ -57,7 +63,7 @@ export async function fetchHistory(
         if (entry !== null) {
           return [entry, ...recent]
             .toSorted((a, b) => a.createdAt - b.createdAt)
-            .slice(-RETURN_LIMIT);
+            .slice(wide ? 0 : -RETURN_LIMIT);
         }
       }
     }
@@ -137,6 +143,7 @@ function toStarterHistoryMessage(message: Message): HistoryMessage | null {
 }
 
 function toHistoryMessage(message: Message): HistoryMessage {
+  const replyToId = message.reference?.messageId;
   return {
     id: message.id,
     text: message.content,
@@ -144,5 +151,6 @@ function toHistoryMessage(message: Message): HistoryMessage {
     authorName: authorDisplayName(message),
     isBot: message.author.bot,
     createdAt: message.createdTimestamp,
+    ...(replyToId === undefined || replyToId === null ? {} : { replyToId }),
   };
 }

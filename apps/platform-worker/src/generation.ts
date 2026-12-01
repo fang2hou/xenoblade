@@ -43,7 +43,8 @@ import {
   reserveGeneration,
   type InteractionRecord,
 } from "./db";
-import { buildContext, resolveCutoff } from "./context";
+import { assembleContext, buildContext, resolveCutoff } from "./context";
+import { contextAssemblyEnabled } from "./context-policy";
 import { extractGuildMemoryProposals } from "./memory";
 import { extractSources } from "./sources";
 import { extractSoulProposal, formatSoulSegment, getBotSoul } from "./soul";
@@ -375,7 +376,9 @@ async function runGenerationPipeline(
 
   // Context + prompt
   const cutoff = await resolveCutoff(env.DB, req);
-  const contextDecision = buildContext(req, cutoff);
+  const contextDecision = contextAssemblyEnabled(env.CONTEXT_ASSEMBLY, req.scopeId)
+    ? await assembleContext(env.DB, req, cutoff)
+    : buildContext(req, cutoff);
 
   let persona: string | undefined;
   try {

@@ -60,6 +60,8 @@ export interface HistoryMessage {
   authorName: string;
   isBot: boolean;
   createdAt: number;
+  /** The message this one replied to, when it was a Discord reply (ADR-017). */
+  replyToId?: string;
   /**
    * True for a message through which the triggering user only asked for the
    * bot's previous reply to be redone (`retry_last_reply`). The question

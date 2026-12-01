@@ -626,6 +626,26 @@ export async function searchIndexedMessages(
 }
 
 /**
+ * One stored message by its Discord id, under every scope check a read
+ * carries — guild, 90-day window, allowlist, public channels, and the
+ * triggering user's truncation. Null when it is not there or not readable.
+ */
+export async function getIndexedMessageById(
+  db: D1Database,
+  query: ReadScope & { messageId: string },
+): Promise<IndexedMessage | null> {
+  if (readsNothing(query)) return null;
+  const bind = new Binds();
+  const where = scopeTerms(bind, query);
+  where.push(`gm.message_id = ${bind.add(query.messageId)}`);
+  const row = await db
+    .prepare(`SELECT ${GM_COLUMNS} FROM guild_messages AS gm WHERE ${where.join(" AND ")}`)
+    .bind(...bind.values)
+    .first<MessageRow>();
+  return row === null ? null : toMessage(row);
+}
+
+/**
  * The conversation around one message: up to `before` earlier and `after`
  * later messages of its channel, oldest first, the requested message marked
  * as the anchor.

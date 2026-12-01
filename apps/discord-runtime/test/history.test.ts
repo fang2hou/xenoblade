@@ -372,4 +372,50 @@ describe("fetchHistory", () => {
     expect(history).toHaveLength(40);
     expect(fetchStarterMessage).not.toHaveBeenCalled();
   });
+
+  it("asks Discord for a full page and returns it whole when the Worker budgets by tokens", async () => {
+    const { channel, fetchLimits } = fakeChannel(
+      Array.from({ length: 100 }, (_, i) => ({ id: `m${i}` })),
+    );
+    const history = await fetchHistory(channel, undefined, undefined, { wide: true });
+    expect(fetchLimits).toEqual([100]);
+    expect(history).toHaveLength(100);
+  });
+
+  it("keeps a public thread's starter however full the window is, when wide", async () => {
+    const stored = Array.from({ length: 100 }, (_, i) => ({
+      id: `m${i}`,
+      content: `text ${i}`,
+      author: { id: "u1", displayName: "U", username: "u", bot: false },
+      member: null,
+      createdTimestamp: 10_000 - i,
+    }));
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test double standing in for a public discord.js ThreadChannel
+    const thread = {
+      id: "t-start",
+      type: ChannelType.PublicThread,
+      isThread: () => true,
+      fetchStarterMessage: async () => ({
+        id: "t-start",
+        content: "the starter",
+        author: { id: "u9", displayName: "Op", username: "op", bot: false },
+        member: null,
+        createdTimestamp: 1,
+        attachments: new Map(),
+      }),
+      messages: { fetch: async () => new Map(stored.map((m) => [m.id, m])) },
+    } as unknown as ThreadChannel;
+
+    const wide = await fetchHistory(thread, undefined, undefined, { wide: true });
+    expect(wide[0]?.id).toBe("t-start");
+    expect(wide).toHaveLength(101);
+    const narrow = await fetchHistory(thread);
+    expect(narrow.some((m) => m.id === "t-start")).toBe(false);
+  });
+
+  it("carries the message a reply answers", async () => {
+    const { channel } = fakeChannel([{ reference: { messageId: "m-old" } }, {}]);
+    const history = await fetchHistory(channel);
+    expect(history.map((m) => m.replyToId)).toEqual([undefined, "m-old"]);
+  });
 });

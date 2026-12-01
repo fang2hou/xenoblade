@@ -403,7 +403,9 @@ async function runGeneration(
   runtime: Runtime,
   client: Client,
 ): Promise<void> {
-  const fetchedHistory = await fetchTurnHistory(target.channel);
+  const wide = runtime.env.contextAssembly === true;
+  const fetchedHistory = await fetchTurnHistory(target.channel, wide);
+  const parentContext = wide ? await fetchParentContext(target) : undefined;
   const userDisplayName =
     message.member?.displayName || message.author.displayName || message.author.username;
   // One label per account for the whole turn: the thread gate, the history,
@@ -411,7 +413,7 @@ async function runGeneration(
   const labels = await resolveAuthorLabels(
     message.guild,
     { userId: message.author.id, label: userDisplayName },
-    [...fetchedHistory, ...(target.anchorHistory ?? [])],
+    [...fetchedHistory, ...(target.anchorHistory ?? parentContext ?? [])],
   );
   const rawHistory = applyAuthorLabels(fetchedHistory, labels);
 
@@ -432,10 +434,9 @@ async function runGeneration(
     target.containerId,
     runtime.retryRequests,
   );
+  const anchors = target.anchorHistory ?? parentContext;
   const anchorHistory =
-    target.anchorHistory === undefined
-      ? undefined
-      : applyAuthorLabels(target.anchorHistory, labels);
+    anchors === undefined || anchors.length === 0 ? undefined : applyAuthorLabels(anchors, labels);
   const scopeId = scopeIdFromMessage(message);
   const parentChannelId = target.thread?.parentId ?? null;
   const publicIds = publicChannelIds(message.guild);
@@ -568,7 +569,12 @@ async function readTurnHistory(
   thread: ThreadRef | null,
   runtime: Runtime,
 ): Promise<HistoryMessage[]> {
-  return settleTurnCards(channel, thread, await fetchTurnHistory(channel), runtime);
+  return settleTurnCards(
+    channel,
+    thread,
+    await fetchTurnHistory(channel, runtime.env.contextAssembly === true),
+    runtime,
+  );
 }
 
 async function settleTurnCards(
@@ -601,12 +607,44 @@ function markRedoRequests(
   );
 }
 
+/** How many parent-channel messages a later thread turn offers the Worker to budget (ADR-017). */
+const PARENT_CONTEXT_COUNT = 30;
+
+/**
+ * The parent channel's discussion from before a thread began, offered on
+ * every turn after the first (which carries its own anchors). A thread's id
+ * is its starting time as a snowflake — for a message-started thread, the
+ * starter's own id — so it is the cursor and nothing needs storing.
+ */
+async function fetchParentContext(target: Target): Promise<HistoryMessage[] | undefined> {
+  if (target.thread === null || target.anchorHistory !== undefined) return undefined;
+  const thread = target.channel;
+  const parent = thread instanceof ThreadChannel ? thread.parent : null;
+  if (parent === null || !(parent instanceof TextChannel)) return undefined;
+  try {
+    const messages = await fetchHistory(parent, PARENT_CONTEXT_COUNT, thread.id);
+    return messages.filter((entry) => entry.id !== thread.id);
+  } catch (error) {
+    console.log(
+      JSON.stringify({
+        event: "parent_context_fetch_error",
+        threadId: thread.id,
+        error: error instanceof Error ? error.name : typeof error,
+      }),
+    );
+    return undefined;
+  }
+}
+
 /** The channel's recent messages; none when they cannot be read. */
-async function fetchTurnHistory(channel: SendableChannels): Promise<HistoryMessage[]> {
+async function fetchTurnHistory(
+  channel: SendableChannels,
+  wide: boolean,
+): Promise<HistoryMessage[]> {
   const source = toHistoryChannel(channel);
   if (source === undefined) return [];
   try {
-    return await fetchHistory(source);
+    return await fetchHistory(source, undefined, undefined, { wide });
   } catch (error) {
     console.log(
       JSON.stringify({ event: "history_fetch_error", channelId: channel.id, error: String(error) }),
