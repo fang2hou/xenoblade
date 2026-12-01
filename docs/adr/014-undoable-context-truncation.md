@@ -1,6 +1,6 @@
 # ADR-014: Undoable Context Truncation with a Hard-Reset Floor
 
-- **Status**: Accepted (redefines the `/clear-context` feature surface)
+- **Status**: Accepted (redefines the `/clear-context` feature surface; amended 2026-12-01 — see [Amendment (2026-12-01)](#amendment-2026-12-01))
 - **Date**: 2026-08-17
 
 ## Context
@@ -89,6 +89,15 @@ common case is simply "nothing to undo").
 **Neutral:** old `/clear-context` muscle memory breaks once (one-time command
 rename); `clearUserContext`'s channel/all scope variants remain
 worker-supported but runtime-unused, as before.
+
+## Amendment (2026-12-01)
+
+The watermark stays per user and per container, with the same stack and floor. What it governs grows with [ADR-017](./017-context-assembly.md):
+
+1. **Thread inherits parent.** In a thread, every read uses the **later** of the thread container's cutoff and its parent channel's cutoff — window, parent context, history tools, automatic recall. Truncating in the parent therefore also hides that history in its threads; truncating in a thread does not change the parent's own reads.
+2. **Everything derived obeys it.** Stored bot turns, automatic recall, and conversation summaries never surface content older than the cutoff.
+3. **Summaries are dropped.** A truncation deletes the user's `conversation_summaries` rows for that container (and for its threads' containers) that cover messages older than the new cutoff; they are rebuilt lazily from the remaining history. A restore rebuilds the same way. A hard clear raises the floor and removes the covered summaries the same way; a DM never has any.
+4. The hard floor remains container-scoped and irreversible.
 
 ## Review Triggers
 
