@@ -71,6 +71,65 @@ function defaultOutcome(output: unknown): ToolOutcome {
 }
 
 /**
+ * Run one tool call under the shared rules: a throw becomes the tool's own
+ * `fail("tool_failed")` result, and one content-free `tool_call` event is
+ * logged with the outcome and duration.
+ */
+async function observeCall<O>(
+  name: string,
+  fail: (code: ToolFailureCode) => O,
+  outcomeOf: ((output: O) => ToolOutcome) | undefined,
+  run: () => Promise<O>,
+): Promise<O> {
+  const startedAt = Date.now();
+  let output: O;
+  try {
+    output = await run();
+  } catch (error) {
+    console.log(
+      JSON.stringify({
+        event: "tool_call_threw",
+        tool: name,
+        error: error instanceof Error ? error.name : typeof error,
+      }),
+    );
+    output = fail("tool_failed");
+  }
+  const outcome = (outcomeOf ?? defaultOutcome)(output);
+  console.log(
+    JSON.stringify({
+      event: "tool_call",
+      tool: name,
+      ok: outcome.ok,
+      ...(outcome.code === undefined ? {} : { code: outcome.code }),
+      ...(outcome.count === undefined ? {} : { count: outcome.count }),
+      durationMs: Date.now() - startedAt,
+    }),
+  );
+  return output;
+}
+
+/**
+ * Put an already-built tool under the same rules as `defineTool` without
+ * touching its schema or validation: for tools whose hand-written JSON Schema
+ * and argument checks are a reviewed safety contract (the admin tools,
+ * ADR-016).
+ */
+export function observeTool<T extends Tool>(
+  name: string,
+  base: T,
+  fail: (code: ToolFailureCode) => unknown,
+): T {
+  const execute = base.execute;
+  if (execute === undefined) return base;
+  return {
+    ...base,
+    execute: (input: never, options: never) =>
+      observeCall(name, fail, undefined, async () => execute(input, options)),
+  };
+}
+
+/**
  * Define a model tool whose Zod `input` is the single source of its type, the
  * JSON Schema the model sees, and the validation of what it sends. Every call
  * logs one `tool_call` event of tool name, outcome, and duration — never an
@@ -91,38 +150,12 @@ export function defineTool<S extends z.ZodType, O>(
     }),
     execute: async (rawInput, executeOptions): Promise<unknown> => {
       const raw: unknown = rawInput;
-      const startedAt = Date.now();
-      let output: O;
-      // A model may send no arguments at all to a tool whose arguments are all optional.
-      const parsed = input.safeParse(raw === undefined ? {} : raw);
-      if (!parsed.success) {
-        output = options.fail("invalid_input", parsed.error.issues);
-      } else {
-        try {
-          output = await options.execute(parsed.data, executeOptions);
-        } catch (error) {
-          console.log(
-            JSON.stringify({
-              event: "tool_call_threw",
-              tool: name,
-              error: error instanceof Error ? error.name : typeof error,
-            }),
-          );
-          output = options.fail("tool_failed");
-        }
-      }
-      const outcome = (options.outcome ?? defaultOutcome)(output);
-      console.log(
-        JSON.stringify({
-          event: "tool_call",
-          tool: name,
-          ok: outcome.ok,
-          ...(outcome.code === undefined ? {} : { code: outcome.code }),
-          ...(outcome.count === undefined ? {} : { count: outcome.count }),
-          durationMs: Date.now() - startedAt,
-        }),
-      );
-      return output;
+      return observeCall(name, options.fail, options.outcome, async () => {
+        // A model may send no arguments at all to a tool whose arguments are all optional.
+        const parsed = input.safeParse(raw === undefined ? {} : raw);
+        if (!parsed.success) return options.fail("invalid_input", parsed.error.issues);
+        return options.execute(parsed.data, executeOptions);
+      });
     },
   });
   // The SDK's `tool` overloads cannot carry a generic OUTPUT; `execute` above returns exactly `O`.

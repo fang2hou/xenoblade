@@ -3,6 +3,7 @@ import type { ToolSet } from "ai";
 import { describe, expect, it } from "vitest";
 import type { GenerationRequest } from "@xenoblade/contracts";
 
+import { createAdminTools } from "../src/tools/admin-tools";
 import { createFirstPartyTools } from "../src/tools";
 import { createTestD1 } from "./helpers/d1";
 
@@ -39,6 +40,17 @@ describe("first-party tool schemas", () => {
   it("match the recorded schemas and descriptions the model sees", async () => {
     const env = { DB: createTestD1() } as Env;
     const tools = createFirstPartyTools(env, request(), 0);
+    expect(await schemasOf(tools)).toMatchSnapshot();
+  });
+});
+
+describe("admin tool schemas", () => {
+  it("match the recorded schemas and descriptions the model sees", async () => {
+    const tools = createAdminTools({
+      config: { guildId: "123456789012345678", ownerUserId: "223456789012345678" },
+      protectedChannelIds: [],
+      readResults: [],
+    });
     expect(await schemasOf(tools)).toMatchSnapshot();
   });
 });

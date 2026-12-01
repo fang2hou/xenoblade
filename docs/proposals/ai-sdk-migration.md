@@ -26,6 +26,8 @@ Spike results against the installed `ai@7.0.55`, `@ai-sdk/openai-compatible@3.0.
 - `onStepEnd` exists (`onStepFinish` is the deprecated alias).
 - `createProviderRegistry` accepts `languageModelMiddleware` and `wrapLanguageModel` takes `transformParams`; Phase 1 uses `wrapLanguageModel` to attach per-model `providerOptions`, so no call site changes.
 
+**Phase 4 as implemented:** the admin tools keep their hand-written JSON Schemas and argument checks (a reviewed, fail-closed safety contract under ADR-016) and are wrapped with `observeTool`, which gives them the same `tool_call` logging and throw-to-failure-result rule as `defineTool` without touching schema or validation. Re-expressing them in Zod is deliberately deferred: the plan parsers return specific error codes that the model and the tests rely on, and nothing in the migration's goals needs the schemas to change. The thread gate keeps text parsing (Q7), and `selectModel` and the `transcription` role are removed in phase 5.
+
 ## 1. Headline finding
 
 The premise is mostly already true. **Every LLM call already goes through `ai@7.0.55`** (`generateText`, `tool`, `isStepCount`, `prepareStep`, `@ai-sdk/mcp`, `@ai-sdk/openai-compatible`, `@openrouter/ai-sdk-provider`). There is no hand-built HTTP client for any model. What is bespoke is the layer _around_ the SDK:

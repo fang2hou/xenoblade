@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
-import { defineTool, shortText, toolJsonSchema } from "../src/tools/define";
+import { tool } from "ai";
+
+import { defineTool, observeTool, shortText, toolJsonSchema } from "../src/tools/define";
 
 const options = { toolCallId: "t1", messages: [], context: {} };
 
@@ -96,5 +98,47 @@ describe("defineTool", () => {
       validate: (value: unknown) => Promise<{ success: boolean }> | { success: boolean };
     };
     expect(await schema.validate({ nonsense: 1 })).toMatchObject({ success: true });
+  });
+});
+
+describe("observeTool", () => {
+  const fail = (code: string) => ({ status: "error", code });
+
+  it("keeps the wrapped tool's schema and result, and logs one content-free tool_call", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const base = tool({
+      description: "Plan something.",
+      inputSchema: z.object({ secret: z.string() }),
+      execute: async () => ({ status: "proposed" }),
+    });
+    const wrapped = observeTool("plan", base, fail);
+    expect(wrapped.description).toBe("Plan something.");
+    expect(wrapped.inputSchema).toBe(base.inputSchema);
+    expect(await wrapped.execute?.({ secret: "hunter2" } as never, options)).toEqual({
+      status: "proposed",
+    });
+    const events = logged(log);
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({ event: "tool_call", tool: "plan", ok: true });
+    expect(JSON.stringify(events)).not.toContain("hunter2");
+  });
+
+  it("answers a throw with the failure result instead of failing the turn", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    const wrapped = observeTool(
+      "plan",
+      tool({
+        description: "Plan something.",
+        inputSchema: z.object({}),
+        execute: async (): Promise<unknown> => {
+          throw new Error("boom");
+        },
+      }),
+      fail,
+    );
+    expect(await wrapped.execute?.({} as never, options)).toEqual({
+      status: "error",
+      code: "tool_failed",
+    });
   });
 });
