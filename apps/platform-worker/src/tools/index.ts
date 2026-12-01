@@ -52,6 +52,7 @@ export function createFirstPartyTools(env: Env, req: GenerationRequest, resetAt:
           config: adminConfig,
           protectedChannelIds,
           readResults: req.adminReadResults ?? [],
+          ...(req.adminReadBudget === undefined ? {} : { readBudget: req.adminReadBudget }),
         })),
   };
 }

@@ -22,6 +22,8 @@ import type {
   ThreadSessionResponse,
 } from "@xenoblade/contracts";
 
+import { executeDiscordReads } from "../src/admin-executor";
+import type * as AdminExecutor from "../src/admin-executor";
 import { generate } from "../src/ai-client";
 import type * as AiClient from "../src/ai-client";
 import { AskPromptRegistry } from "../src/ask-confirm";
@@ -42,6 +44,11 @@ import { ThreadSessions, type ThreadSessionsOptions } from "../src/thread-manage
 vi.mock("../src/ai-client", async (importOriginal) => {
   const actual = await importOriginal<typeof AiClient>();
   return { ...actual, generate: vi.fn<typeof generate>() };
+});
+
+vi.mock("../src/admin-executor", async (importOriginal) => {
+  const actual = await importOriginal<typeof AdminExecutor>();
+  return { ...actual, executeDiscordReads: vi.fn<typeof executeDiscordReads>() };
 });
 
 vi.mock("../src/history", async (importOriginal) => {
@@ -1592,5 +1599,85 @@ describe("reporting a posted reply for the history index (ADR-017)", () => {
     );
     await test.tasks[0]?.run();
     expect(test.linkBotReply).not.toHaveBeenCalled();
+  });
+});
+
+describe("admin read hops (ADR-016 amendment)", () => {
+  const readRequest = { id: "r1", path: "/channels/123456789012345678/messages" };
+  const wantsMoreReads = (): Completed => ({ ...completed(), discordReadRequests: [readRequest] });
+
+  async function runAdminTurn(): Promise<{ channel: FakeChannel }> {
+    const channel = fakeChannel("text");
+    vi.mocked(fetchHistory).mockResolvedValue(historyOf("m1"));
+    vi.mocked(executeDiscordReads).mockImplementation(async (_client, _admin, requests) =>
+      requests.map((req) => ({ id: req.id, path: req.path, ok: true, status: 200, data: {} })),
+    );
+    const test = setup();
+    const runtime: Runtime = {
+      ...test.runtime,
+      env: { ...env, admin: { guildId: GUILD, ownerUserId: USER } },
+    };
+    await handleMessageCreate(
+      fakeSummon({
+        id: "m1",
+        content: `<@${BOT}> summarize last week`,
+        channel,
+        mentionsBot: true,
+      }),
+      test.client,
+      runtime,
+    );
+    await test.tasks[0]?.run();
+    return { channel };
+  }
+
+  it("tells the Worker the budget on every call and answers instead of failing at the cap", async () => {
+    vi.mocked(executeDiscordReads).mockReset();
+    // The Worker keeps asking for reads until the budget it is told is closed.
+    vi.mocked(generate).mockImplementation(async (request) =>
+      request.adminReadBudget !== undefined &&
+      request.adminReadBudget.hop >= request.adminReadBudget.maxHops
+        ? { ...completed(), reply: "Partial summary: covered 3 of 7 days." }
+        : wantsMoreReads(),
+    );
+
+    const { channel } = await runAdminTurn();
+
+    const hops = vi.mocked(generate).mock.calls.map((call) => call[0].adminReadBudget);
+    expect(hops).toHaveLength(21);
+    expect(hops[0]).toMatchObject({ hop: 0, maxHops: 20, readsUsed: 0, maxReadsPerHop: 10 });
+    expect(hops[20]).toMatchObject({ hop: 20, maxHops: 20, readsUsed: 20 });
+    expect(vi.mocked(executeDiscordReads)).toHaveBeenCalledTimes(20);
+    expect(channel.sent.map((payload) => payload.content)).toEqual([
+      "Partial summary: covered 3 of 7 days.",
+    ]);
+  });
+
+  it("feeds a failed read back to the model and keeps the turn alive", async () => {
+    vi.mocked(generate)
+      .mockResolvedValueOnce(wantsMoreReads())
+      .mockResolvedValue({ ...completed(), reply: "Could not read it; here is what I know." });
+    vi.mocked(executeDiscordReads).mockReset();
+    const channel = fakeChannel("text");
+    vi.mocked(fetchHistory).mockResolvedValue(historyOf("m1"));
+    vi.mocked(executeDiscordReads).mockRejectedValue(new Error("rest exploded"));
+    const test = setup();
+    const runtime: Runtime = {
+      ...test.runtime,
+      env: { ...env, admin: { guildId: GUILD, ownerUserId: USER } },
+    };
+    await handleMessageCreate(
+      fakeSummon({ id: "m1", content: `<@${BOT}> read it`, channel, mentionsBot: true }),
+      test.client,
+      runtime,
+    );
+    await test.tasks[0]?.run();
+
+    expect(requestSent(1).adminReadResults).toEqual([
+      { ...readRequest, ok: false, error: "read_proxy_failed" },
+    ]);
+    expect(channel.sent.map((payload) => payload.content)).toEqual([
+      "Could not read it; here is what I know.",
+    ]);
   });
 });

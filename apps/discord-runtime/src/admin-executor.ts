@@ -1,10 +1,11 @@
 import { DiscordAPIError, type Client, type RouteLike } from "discord.js";
-import type {
-  AdminActionPlan,
-  AdminRestOperation,
-  AdminStepResult,
-  DiscordReadRequest,
-  DiscordReadResult,
+import {
+  ADMIN_MAX_MESSAGE_PAGES,
+  type AdminActionPlan,
+  type AdminRestOperation,
+  type AdminStepResult,
+  type DiscordReadRequest,
+  type DiscordReadResult,
 } from "@xenoblade/contracts";
 
 import type { AdminRuntimeConfig } from "./env";
@@ -37,6 +38,15 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
 
 /** Maximum serialized size of one read-proxy response kept on the wire. */
 const MAX_READ_PAYLOAD_CHARS = 16_000;
+
+/** Discord's page size for `GET /channels/:id/messages`. */
+const MESSAGE_PAGE_SIZE = 100;
+
+/** Longest rendered transcript one paged read returns; beyond it the read stops and says so. */
+const MAX_TRANSCRIPT_CHARS = 48_000;
+
+/** Longest text of one message kept in a paged transcript. */
+const MAX_TRANSCRIPT_MESSAGE_CHARS = 500;
 
 /** Minimal slice of discord.js `Client` required by the admin REST proxy & executor. */
 export interface AdminDiscordClient {
@@ -279,6 +289,121 @@ function trimReadPayload(data: unknown): unknown {
   return { truncatedPreview: `${raw.slice(0, MAX_READ_PAYLOAD_CHARS - 64)}…[truncated]` };
 }
 
+type MessagePagesStop = "channel_start" | "since_reached" | "page_limit" | "payload_budget";
+
+function str(value: unknown): string | undefined {
+  return typeof value === "string" ? value : undefined;
+}
+
+/** One Discord message rendered as a single transcript line, or null for an empty system message. */
+function renderTranscriptLine(message: Record<string, unknown>): string | null {
+  const author = isPlainRecord(message.author) ? message.author : {};
+  const name = str(author.global_name) ?? str(author.username) ?? str(author.id) ?? "unknown";
+  const stamp = (str(message.timestamp) ?? "").slice(0, 16).replace("T", " ");
+  const raw = (str(message.content) ?? "").replaceAll(/\s+/g, " ").trim();
+  const text =
+    raw.length > MAX_TRANSCRIPT_MESSAGE_CHARS
+      ? `${raw.slice(0, MAX_TRANSCRIPT_MESSAGE_CHARS)}…`
+      : raw;
+  const extras: string[] = [];
+  const attachments = Array.isArray(message.attachments) ? message.attachments.length : 0;
+  if (attachments > 0) extras.push(`${attachments} attachment(s)`);
+  const embeds = Array.isArray(message.embeds) ? message.embeds.length : 0;
+  if (embeds > 0) extras.push(`${embeds} embed(s)`);
+  if (text === "" && extras.length === 0) return null;
+  const reference = isPlainRecord(message.message_reference)
+    ? str(message.message_reference.message_id)
+    : undefined;
+  const bot = author.bot === true ? " [bot]" : "";
+  const reply = reference === undefined ? "" : ` (reply to ${reference})`;
+  const suffix = extras.length > 0 ? ` [${extras.join(", ")}]` : "";
+  return `${str(message.id) ?? "?"} ${stamp} ${name}${bot}${reply}: ${text}${suffix}`.trimEnd();
+}
+
+/**
+ * Follow `before` cursors through a channel's messages (newest page first,
+ * 100 per page) and answer one compact transcript, oldest message first. One
+ * paged read replaces up to `maxPages` model-visible reads, so a busy
+ * channel's week costs a handful of hops instead of dozens. Stops at the
+ * channel start, at `sinceMs`, at the page limit, or when the transcript
+ * reaches its size budget; the reason and a `nextBefore` cursor are part of
+ * the answer so the model can continue or report a partial read.
+ */
+async function readMessagePages(
+  client: AdminDiscordClient,
+  channelId: string,
+  req: DiscordReadRequest,
+  paging: NonNullable<DiscordReadRequest["paging"]>,
+): Promise<{ ok: true; data: unknown } | { ok: false; error: string }> {
+  const query = req.query ?? {};
+  if ("after" in query || "around" in query) return { ok: false, error: "paging_requires_before" };
+  const before = query.before;
+  if (before !== undefined && !SNOWFLAKE_RE.test(before)) {
+    return { ok: false, error: "invalid_before_cursor" };
+  }
+  const maxPages = Math.min(ADMIN_MAX_MESSAGE_PAGES, Math.max(1, Math.floor(paging.maxPages)));
+  const newestFirst: string[] = [];
+  let cursor: string | undefined = before;
+  let chars = 0;
+  let pages = 0;
+  let fetched = 0;
+  let newest: { id: string; at: string } | undefined;
+  let oldest: { id: string; at: string } | undefined;
+  let stopped: MessagePagesStop = "page_limit";
+
+  scan: while (pages < maxPages) {
+    const params = new URLSearchParams({ limit: String(MESSAGE_PAGE_SIZE) });
+    if (cursor !== undefined) params.set("before", cursor);
+    const page = await client.rest.get(`/channels/${channelId}/messages`, { query: params });
+    pages += 1;
+    if (!Array.isArray(page)) return { ok: false, error: "unexpected_messages_response" };
+    for (const item of page) {
+      if (!isPlainRecord(item)) continue;
+      const id = str(item.id);
+      const at = str(item.timestamp);
+      if (id === undefined || at === undefined) continue;
+      if (paging.sinceMs !== undefined && Date.parse(at) < paging.sinceMs) {
+        stopped = "since_reached";
+        break scan;
+      }
+      const line = renderTranscriptLine(item);
+      if (line !== null) {
+        if (chars + line.length + 1 > MAX_TRANSCRIPT_CHARS) {
+          stopped = "payload_budget";
+          break scan;
+        }
+        newestFirst.push(line);
+        chars += line.length + 1;
+      }
+      fetched += 1;
+      newest ??= { id, at };
+      oldest = { id, at };
+      cursor = id;
+    }
+    if (page.length < MESSAGE_PAGE_SIZE) {
+      stopped = "channel_start";
+      break;
+    }
+  }
+
+  return {
+    ok: true,
+    data: {
+      channelId,
+      format: "one line per message, oldest first: <messageId> <UTC time> <author>: <text>",
+      messagesRead: fetched,
+      pages,
+      stoppedBecause: stopped,
+      ...(newest === undefined ? {} : { newest }),
+      ...(oldest === undefined ? {} : { oldest }),
+      ...(stopped === "page_limit" || stopped === "payload_budget"
+        ? { nextBefore: oldest?.id ?? before ?? null }
+        : {}),
+      transcript: newestFirst.toReversed().join("\n"),
+    },
+  };
+}
+
 function errorDetail(error: unknown): { httpStatus?: number; message: string } {
   if (error instanceof DiscordAPIError) {
     return {
@@ -298,6 +423,19 @@ function errorDetail(error: unknown): { httpStatus?: number; message: string } {
  * trims oversized payloads before returning data to the Worker.
  */
 export async function executeDiscordReads(
+  client: AdminDiscordClient,
+  admin: AdminRuntimeConfig,
+  requests: readonly DiscordReadRequest[],
+): Promise<DiscordReadResult[]> {
+  const results = await runDiscordReads(client, admin, requests);
+  const pagingById = new Map(requests.map((req) => [req.id, req.paging]));
+  return results.map((result) => {
+    const paging = pagingById.get(result.id);
+    return paging === undefined ? result : { ...result, paging };
+  });
+}
+
+async function runDiscordReads(
   client: AdminDiscordClient,
   admin: AdminRuntimeConfig,
   requests: readonly DiscordReadRequest[],
@@ -332,6 +470,24 @@ export async function executeDiscordReads(
     }
 
     try {
+      if (req.paging !== undefined) {
+        const isMessages =
+          route.root === "channels" &&
+          route.segments.length === 3 &&
+          route.segments[2] === "messages";
+        const paged = isMessages
+          ? await readMessagePages(client, route.targetId, req, req.paging)
+          : ({ ok: false, error: "paging_only_for_channel_messages" } as const);
+        results.push({
+          id: req.id,
+          path: route.normalizedPath,
+          ...(req.query === undefined ? {} : { query: req.query }),
+          ...(paged.ok
+            ? { ok: true, status: 200, data: paged.data }
+            : { ok: false, error: paged.error }),
+        });
+        continue;
+      }
       const query =
         req.query && Object.keys(req.query).length > 0 ? new URLSearchParams(req.query) : undefined;
       const data = await client.rest.get(

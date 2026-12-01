@@ -1,14 +1,18 @@
 import { DMChannel, MessageFlags, TextChannel, ThreadChannel } from "discord.js";
 import type { Client, Message, MessageComponentInteraction, SendableChannels } from "discord.js";
 
-import type {
-  DiscordAttachment,
-  DiscordReadResult,
-  GenerationRequest,
-  GenerationResult,
-  HistoryMessage,
-  SummonKind,
-  UiLanguage,
+import {
+  ADMIN_MAX_READ_HOPS,
+  ADMIN_MAX_READS_PER_HOP,
+  type AdminReadBudget,
+  type DiscordAttachment,
+  type DiscordReadRequest,
+  type DiscordReadResult,
+  type GenerationRequest,
+  type GenerationResult,
+  type HistoryMessage,
+  type SummonKind,
+  type UiLanguage,
 } from "@xenoblade/contracts";
 
 import {
@@ -18,7 +22,7 @@ import {
   type AdminConfirmRegistry,
 } from "./admin-confirm";
 import { executeDiscordReads } from "./admin-executor";
-import type { EnvConfig } from "./env";
+import type { AdminRuntimeConfig, EnvConfig } from "./env";
 import { containerIdFromMessage, scopeIdFromMessage } from "./conversation-scope";
 import {
   handleMemoryConfirmInteraction,
@@ -360,8 +364,12 @@ const THREAD_GATE_WINDOW = 8;
  * build the request, and hand off to {@link executeGeneration}. Runs inside
  * the per-container queue.
  */
-/** Maximum Runtime-proxied live Discord read hops allowed within a single user turn. */
-const MAX_ADMIN_READ_HOPS = 6;
+/**
+ * Wall-clock allowance for the read hops of one admin turn. Past it the next
+ * call closes reads, so the model answers with what it has; the closing call
+ * itself still gets the full admin generation timeout.
+ */
+const ADMIN_READ_DEADLINE_MS = 600_000;
 
 /**
  * Evaluate whether a turn is eligible for owner-only server administration:
@@ -801,21 +809,37 @@ async function executeGeneration(
   const staged = new StagedStatus(channel, { milestones: stagedMilestones(language) });
   staged.start();
 
-  let currentRequest: GenerationRequest = request;
+  const isAdminTurn = request.adminMode === true && runtime.env.admin != null;
+  const turnStartedAt = Date.now();
   const accumulatedReads: DiscordReadResult[] = [];
+  const budgetFor = (hop: number): AdminReadBudget => ({
+    hop,
+    maxHops: ADMIN_MAX_READ_HOPS,
+    readsUsed: accumulatedReads.length,
+    maxReadsPerHop: ADMIN_MAX_READS_PER_HOP,
+    ...(Date.now() - turnStartedAt > ADMIN_READ_DEADLINE_MS
+      ? { closedReason: "deadline" as const }
+      : {}),
+  });
+  let currentRequest: GenerationRequest = isAdminTurn
+    ? { ...request, adminReadBudget: budgetFor(0) }
+    : request;
   let result: GenerationResult | undefined;
 
   try {
-    for (let hop = 0; hop <= MAX_ADMIN_READ_HOPS; hop += 1) {
+    // The Worker withholds `discord_api_read` once the budget is closed, so
+    // the call after the last hop answers instead of asking for more reads;
+    // the loop bound is a backstop, not a failure path.
+    for (let hop = 0; hop <= ADMIN_MAX_READ_HOPS; hop += 1) {
       result = await generate(currentRequest, runtime.env.workerUrl, runtime.env.internalApiToken);
       if (
         result.status === "completed" &&
         result.discordReadRequests !== undefined &&
         result.discordReadRequests.length > 0 &&
-        request.adminMode === true &&
+        isAdminTurn &&
         runtime.env.admin != null
       ) {
-        if (hop === MAX_ADMIN_READ_HOPS) {
+        if (hop === ADMIN_MAX_READ_HOPS || currentRequest.adminReadBudget?.closedReason) {
           console.log(
             JSON.stringify({
               event: "admin_read_hop_limit_reached",
@@ -823,11 +847,9 @@ async function executeGeneration(
               hops: hop,
             }),
           );
-          clearInterval(typingInterval);
-          await settleFailure(staged, messages(language).generation.failure, request.messageId);
-          return;
+          break;
         }
-        const fetched = await executeDiscordReads(
+        const fetched = await executeAdminReads(
           client,
           runtime.env.admin,
           result.discordReadRequests,
@@ -847,6 +869,7 @@ async function executeGeneration(
           messageId: `${request.messageId}:ar:${hop + 1}`,
           adminContinuation: true,
           adminReadResults: [...accumulatedReads],
+          adminReadBudget: budgetFor(hop + 1),
         };
         continue;
       }
@@ -871,6 +894,31 @@ async function executeGeneration(
     return;
   }
   await applyGenerationResult(result, { request, staged, channel, language, runtime });
+}
+
+/**
+ * Run one hop's reads. A read that fails comes back as an error result the
+ * model can see and route around; only the hop as a whole failing to run is
+ * reported the same way, never as a failed turn.
+ */
+async function executeAdminReads(
+  client: Client,
+  admin: AdminRuntimeConfig,
+  requests: readonly DiscordReadRequest[],
+): Promise<DiscordReadResult[]> {
+  try {
+    return await executeDiscordReads(client, admin, requests);
+  } catch (error) {
+    console.log(JSON.stringify({ event: "admin_reads_failed", error: String(error) }));
+    return requests.map((req) => ({
+      id: req.id,
+      path: req.path,
+      ...(req.query === undefined ? {} : { query: req.query }),
+      ...(req.paging === undefined ? {} : { paging: req.paging }),
+      ok: false,
+      error: "read_proxy_failed",
+    }));
+  }
 }
 
 /** Context for posting a result. */

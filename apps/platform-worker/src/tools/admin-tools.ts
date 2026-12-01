@@ -1,10 +1,13 @@
 import { jsonSchema, tool } from "ai";
 import type { StopCondition, ToolSet } from "ai";
-import type {
-  AdminHttpMethod,
-  AdminRestOperation,
-  DiscordReadRequest,
-  DiscordReadResult,
+import {
+  ADMIN_MAX_MESSAGE_PAGES,
+  ADMIN_MAX_READS_PER_HOP,
+  type AdminHttpMethod,
+  type AdminReadBudget,
+  type AdminRestOperation,
+  type DiscordReadRequest,
+  type DiscordReadResult,
 } from "@xenoblade/contracts";
 
 import {
@@ -18,7 +21,7 @@ import {
 import { isRecord } from "../guards";
 
 /** Maximum Runtime-proxied Discord GET requests queued in a single generation hop. */
-export const MAX_DISCORD_READS_PER_HOP = 5;
+export const MAX_DISCORD_READS_PER_HOP = ADMIN_MAX_READS_PER_HOP;
 
 const MAX_DESCRIPTION_CHARS = 300;
 const MAX_REASON_CHARS = 200;
@@ -27,12 +30,37 @@ function clampText(text: string, max: number): string {
   return Array.from(text.trim()).slice(0, max).join("");
 }
 
-function readLookupKey(path: string, query?: Record<string, string>): string {
-  if (query === undefined) return path;
+function readLookupKey(
+  path: string,
+  query?: Record<string, string>,
+  paging?: DiscordReadRequest["paging"],
+): string {
+  const pagingKey =
+    paging === undefined ? "" : `#pages=${paging.maxPages},since=${paging.sinceMs ?? ""}`;
+  if (query === undefined) return `${path}${pagingKey}`;
   const keys = Object.keys(query).toSorted();
-  if (keys.length === 0) return path;
+  if (keys.length === 0) return `${path}${pagingKey}`;
   const qs = keys.map((k) => `${k}=${query[k] ?? ""}`).join("&");
-  return `${path}?${qs}`;
+  return `${path}?${qs}${pagingKey}`;
+}
+
+const CHANNEL_MESSAGES_PATH = /^\/channels\/\d{17,20}\/messages$/;
+
+/** Parse the `max_pages` / `since` arguments of a paged message read; null when malformed. */
+function parsePaging(
+  args: Record<string, unknown>,
+): DiscordReadRequest["paging"] | undefined | null {
+  if (args.max_pages === undefined && args.since === undefined) return undefined;
+  let maxPages = 1;
+  if (args.max_pages !== undefined) {
+    if (typeof args.max_pages !== "number" || !Number.isFinite(args.max_pages)) return null;
+    maxPages = Math.min(ADMIN_MAX_MESSAGE_PAGES, Math.max(1, Math.floor(args.max_pages)));
+  }
+  if (args.since === undefined) return { maxPages };
+  if (typeof args.since !== "string") return null;
+  const sinceMs = Date.parse(args.since);
+  if (!Number.isFinite(sinceMs)) return null;
+  return { maxPages, sinceMs };
 }
 
 function parseQueryParams(raw: unknown): Record<string, string> | undefined | null {
@@ -905,7 +933,7 @@ export function extractDiscordReadRequests(
   for (const tr of toolResults) {
     if (tr.toolName !== "discord_api_read" || !isWaitingForRead(tr.output)) continue;
     const req = tr.output.request;
-    const key = readLookupKey(req.path, req.query);
+    const key = readLookupKey(req.path, req.query, req.paging);
     if (seen.has(key)) continue;
     seen.add(key);
     requests.push(req);
@@ -971,6 +999,14 @@ export interface AdminToolContext {
   config: AdminConfig;
   protectedChannelIds: readonly string[];
   readResults: readonly DiscordReadResult[];
+  /** Hop accounting of this turn; with no hops left `discord_api_read` is not offered. */
+  readBudget?: AdminReadBudget;
+}
+
+/** True when this turn may still queue Runtime-proxied reads. */
+export function adminReadsOpen(budget: AdminReadBudget | undefined): boolean {
+  if (budget === undefined) return true;
+  return budget.closedReason === undefined && budget.hop < budget.maxHops;
 }
 
 /**
@@ -987,10 +1023,10 @@ export interface AdminToolContext {
  * Runtime executes them verbatim.
  */
 export function createAdminTools(ctx: AdminToolContext): ToolSet {
-  const { config, protectedChannelIds, readResults } = ctx;
+  const { config, protectedChannelIds, readResults, readBudget } = ctx;
   const cachedReads = new Map<string, DiscordReadResult>();
   for (const result of readResults) {
-    cachedReads.set(readLookupKey(result.path, result.query), result);
+    cachedReads.set(readLookupKey(result.path, result.query, result.paging), result);
   }
 
   let plannedCount = 0;
@@ -1023,63 +1059,95 @@ export function createAdminTools(ctx: AdminToolContext): ToolSet {
   }
 
   return {
-    discord_api_read: tool({
-      description:
-        `Read live Discord server state via Discord REST v10 GET for guild ${config.guildId}. ` +
-        `Common paths: /guilds/${config.guildId} (overview), /guilds/${config.guildId}/channels (channel/category tree & overwrites), ` +
-        `/guilds/${config.guildId}/threads/active (active threads), /guilds/${config.guildId}/roles (roles & permissions), ` +
-        `/guilds/${config.guildId}/members (query limit=100), /guilds/${config.guildId}/members/search (query query=...), ` +
-        `/guilds/${config.guildId}/members/{userId}, /guilds/${config.guildId}/audit-logs (query limit=25), ` +
-        `/guilds/${config.guildId}/bans, /guilds/${config.guildId}/invites, /guilds/${config.guildId}/webhooks, ` +
-        `/channels/{channelId}, /channels/{channelId}/pins, /channels/{channelId}/webhooks. ` +
-        "You may issue up to 5 read calls in one step to gather server state before planning changes.",
-      inputSchema: jsonSchema<{ path: string; query?: Record<string, string> }>({
-        type: "object",
-        properties: {
-          path: {
-            type: "string",
-            description: `Discord REST v10 path starting with '/', e.g. '/guilds/${config.guildId}/channels'. Do not include query parameters in path.`,
-          },
-          query: {
-            type: "object",
+    ...(adminReadsOpen(readBudget)
+      ? {
+          discord_api_read: tool({
             description:
-              "Optional query parameters as string key/value pairs (e.g. { limit: '25' }).",
-            additionalProperties: { type: "string" },
-          },
-        },
-        required: ["path"],
-        additionalProperties: false,
-      }),
-      execute: async (args: unknown) => {
-        if (!isRecord(args) || typeof args.path !== "string") {
-          return { status: "error", code: "invalid_input" };
+              `Read live Discord server state via Discord REST v10 GET for guild ${config.guildId}. ` +
+              `Common paths: /guilds/${config.guildId} (overview), /guilds/${config.guildId}/channels (channel/category tree & overwrites), ` +
+              `/guilds/${config.guildId}/threads/active (active threads), /guilds/${config.guildId}/roles (roles & permissions), ` +
+              `/guilds/${config.guildId}/members (query limit=100), /guilds/${config.guildId}/members/search (query query=...), ` +
+              `/guilds/${config.guildId}/members/{userId}, /guilds/${config.guildId}/audit-logs (query limit=25), ` +
+              `/guilds/${config.guildId}/bans, /guilds/${config.guildId}/invites, /guilds/${config.guildId}/webhooks, ` +
+              `/channels/{channelId}, /channels/{channelId}/pins, /channels/{channelId}/webhooks. ` +
+              `You may issue up to ${MAX_DISCORD_READS_PER_HOP} read calls in one step (extra calls are dropped). Reads cost hops: gather everything you need in few, broad steps. ` +
+              `To read a channel's message history, call /channels/{channelId}/messages with max_pages (up to ${ADMIN_MAX_MESSAGE_PAGES}, 100 messages per page) and, for a time window, since (ISO 8601): ` +
+              "one such call returns a compact oldest-first transcript and replaces many plain page reads. " +
+              "If it stops with stoppedBecause 'page_limit' or 'payload_budget', continue with query { before: <nextBefore> }. " +
+              "For PUBLIC channels prefer get_recent_messages / search_chat_history, which are cheaper and need no hop.",
+            inputSchema: jsonSchema<{
+              path: string;
+              query?: Record<string, string>;
+              max_pages?: number;
+              since?: string;
+            }>({
+              type: "object",
+              properties: {
+                path: {
+                  type: "string",
+                  description: `Discord REST v10 path starting with '/', e.g. '/guilds/${config.guildId}/channels'. Do not include query parameters in path.`,
+                },
+                query: {
+                  type: "object",
+                  description:
+                    "Optional query parameters as string key/value pairs (e.g. { limit: '25' }).",
+                  additionalProperties: { type: "string" },
+                },
+                max_pages: {
+                  type: "number",
+                  description: `Only for /channels/{id}/messages: follow up to this many pages of 100 messages (1-${ADMIN_MAX_MESSAGE_PAGES}) in one read and get a compact transcript.`,
+                },
+                since: {
+                  type: "string",
+                  description:
+                    "Only with max_pages: ISO 8601 time; paging stops at the first message older than it.",
+                },
+              },
+              required: ["path"],
+              additionalProperties: false,
+            }),
+            execute: async (args: unknown) => {
+              if (!isRecord(args) || typeof args.path !== "string") {
+                return { status: "error", code: "invalid_input" };
+              }
+              const paging = parsePaging(args);
+              if (paging === null) {
+                return { status: "error", code: "invalid_paging" };
+              }
+              const query = parseQueryParams(args.query);
+              if (query === null) {
+                return { status: "error", code: "invalid_query" };
+              }
+              const check = validateAdminRestPath(args.path, config, "read");
+              if (!check.ok) {
+                return { status: "rejected", reason: check.reason };
+              }
+              if (paging !== undefined && !CHANNEL_MESSAGES_PATH.test(check.normalizedPath)) {
+                return { status: "error", code: "paging_only_for_channel_messages" };
+              }
+              const key = readLookupKey(check.normalizedPath, query, paging);
+              const existing = cachedReads.get(key);
+              if (existing !== undefined) {
+                return {
+                  status: existing.ok ? "ok" : "error",
+                  cached: true,
+                  httpStatus: existing.status,
+                  ...(existing.ok
+                    ? { data: existing.data }
+                    : { error: existing.error ?? "read_failed" }),
+                };
+              }
+              const request: DiscordReadRequest = {
+                id: crypto.randomUUID(),
+                path: check.normalizedPath,
+                ...(query === undefined ? {} : { query }),
+                ...(paging === undefined ? {} : { paging }),
+              };
+              return { status: "waiting_for_runtime_read", request };
+            },
+          }),
         }
-        const query = parseQueryParams(args.query);
-        if (query === null) {
-          return { status: "error", code: "invalid_query" };
-        }
-        const check = validateAdminRestPath(args.path, config, "read");
-        if (!check.ok) {
-          return { status: "rejected", reason: check.reason };
-        }
-        const key = readLookupKey(check.normalizedPath, query);
-        const existing = cachedReads.get(key);
-        if (existing !== undefined) {
-          return {
-            status: existing.ok ? "ok" : "error",
-            cached: true,
-            httpStatus: existing.status,
-            ...(existing.ok ? { data: existing.data } : { error: existing.error ?? "read_failed" }),
-          };
-        }
-        const request: DiscordReadRequest = {
-          id: crypto.randomUUID(),
-          path: check.normalizedPath,
-          ...(query === undefined ? {} : { query }),
-        };
-        return { status: "waiting_for_runtime_read", request };
-      },
-    }),
+      : {}),
 
     admin_plan_batch: tool({
       description:
