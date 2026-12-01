@@ -38,6 +38,8 @@ _Amendment (2026-11-26):_ Review Trigger #2 has fired for DeepSeek routing (PR #
 
 _Amendment (2026-12-01):_ models are now resolved through an AI SDK provider registry (`createProviderRegistry` over Charm Hyper and OpenRouter, only for providers whose key is set) in `packages/ai`. A model is a `provider:model` id; the `{ id, provider }` shape of the default chains stays valid (ADR-018 removed the `MODEL_CONFIG` override, so there is no operator-supplied shape to migrate). Per-model request options (Hyper `reasoning_effort`; OpenRouter `session_id`, provider routing, `reasoning`) travel as per-call `providerOptions` attached by `wrapLanguageModel`, and the Hyper `transformRequestBody` keeps only the output-token ceiling backstop. Roles and chains are unchanged, and the "routed through OpenRouter" wording in the Decision is superseded by this and the 2026-11-26 amendment. Plan: [ai-sdk-migration](../proposals/ai-sdk-migration.md).
 
+_Amendment (2026-12-01, chain runner):_ failover is one implementation, `runChain` in `packages/ai`: it owns the shared wall-clock budget, the minimum useful attempt time, the pause between attempts, and the fatal-error rule, while each caller keeps what an attempt does. `generation`, the thread gate, conversation summaries, `read_url` compression, and `vision_describe` all run on it, so the last two now fall back along their role's chain instead of using only its head. A `UsageMeter` totals tokens across every attempt — fallback attempts, steps a failed call finished before it died, and rescue calls — so reported usage matches what was consumed; budget enforcement is unchanged.
+
 ## Alternatives Considered
 
 ### One model for all roles

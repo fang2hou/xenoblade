@@ -49,3 +49,7 @@ _Recorded drift:_ the original decision fetched via Cloudflare Browser Rendering
 - JavaScript-rendered pages dominate `read_url` targets (Browser Rendering back on the table).
 - Summarizer quality regresses on the pages users actually read.
 - Thresholds prove mis-sized against observed traffic.
+
+## Amendment (2026-12-01)
+
+Compression runs along the `summarization` model chain within one 30 s budget (`runChain`) instead of using only the chain's head. Raw truncation remains the fallback when every model fails.

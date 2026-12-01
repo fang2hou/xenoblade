@@ -1,6 +1,12 @@
 import { generateText } from "ai";
 
-import { createModel, getModelChain, resolveMaxOutputTokens } from "@xenoblade/ai";
+import {
+  ChainNext,
+  createModel,
+  getModelChain,
+  resolveMaxOutputTokens,
+  runChain,
+} from "@xenoblade/ai";
 import type {
   ThreadGateMessage,
   ThreadShouldReplyRequest,
@@ -192,55 +198,60 @@ export async function handleThreadShouldReply(
     return { status: "ok", shouldReply: false };
   }
 
-  const chain = getModelChain(env, "summarization");
   const prompt = buildGatePrompt(req);
   const started = Date.now();
-  const deadline = started + GATE_DEADLINE_MS;
 
-  for (const config of chain) {
-    const remainingMs = deadline - Date.now();
-    if (remainingMs <= 0) break;
-    try {
-      const model = createModel(env, config);
-      const result = await generateText({
-        model,
-        system: GATE_SYSTEM,
-        prompt,
-        maxOutputTokens: resolveMaxOutputTokens(config, GATE_MAX_OUTPUT_TOKENS),
-        maxRetries: 0,
-        timeout: remainingMs,
-        ...(config.temperature !== undefined ? { temperature: config.temperature } : {}),
-      });
-      const decision = parseGateDecision(result.text);
-      if (decision !== null) {
+  try {
+    const { value: decision, config } = await runChain({
+      chain: getModelChain(env, "summarization"),
+      deadlineAt: started + GATE_DEADLINE_MS,
+      minAttemptMs: 1,
+      deadlineError: () => new Error("gate deadline"),
+      attempt: async ({ config, remainingMs }) => {
+        const result = await generateText({
+          model: createModel(env, config),
+          system: GATE_SYSTEM,
+          prompt,
+          maxOutputTokens: resolveMaxOutputTokens(config, GATE_MAX_OUTPUT_TOKENS),
+          maxRetries: 0,
+          timeout: remainingMs,
+          ...(config.temperature !== undefined ? { temperature: config.temperature } : {}),
+        });
+        const verdict = parseGateDecision(result.text);
+        if (verdict === null) {
+          console.log(
+            JSON.stringify({
+              event: "thread_gate_unparseable",
+              messageId: req.messageId,
+              model: config.id,
+            }),
+          );
+          throw new ChainNext(new Error("unparseable gate verdict"));
+        }
+        return verdict;
+      },
+      onFailure: ({ attempt, error }) =>
         console.log(
           JSON.stringify({
-            event: "thread_gate_decided",
+            event: "thread_gate_error",
             messageId: req.messageId,
-            model: config.id,
-            shouldReply: decision,
-            durationMs: Date.now() - started,
+            model: attempt.config.id,
+            error: error instanceof Error ? error.name : typeof error,
           }),
-        );
-        return { status: "ok", shouldReply: decision };
-      }
-      console.log(
-        JSON.stringify({
-          event: "thread_gate_unparseable",
-          messageId: req.messageId,
-          model: config.id,
-        }),
-      );
-    } catch (error) {
-      console.log(
-        JSON.stringify({
-          event: "thread_gate_error",
-          messageId: req.messageId,
-          model: config.id,
-          error: error instanceof Error ? error.name : typeof error,
-        }),
-      );
-    }
+        ),
+    });
+    console.log(
+      JSON.stringify({
+        event: "thread_gate_decided",
+        messageId: req.messageId,
+        model: config.id,
+        shouldReply: decision,
+        durationMs: Date.now() - started,
+      }),
+    );
+    return { status: "ok", shouldReply: decision };
+  } catch {
+    // Every model failed, answered unparseably, or ran out of budget.
   }
 
   return { status: "error", code: "gate_failed" };

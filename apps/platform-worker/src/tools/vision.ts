@@ -8,10 +8,13 @@
  */
 import { generateText, jsonSchema, tool } from "ai";
 import type { ToolSet } from "ai";
-import { getModelChain, resolveMaxOutputTokens, selectModel } from "@xenoblade/ai";
+import { createModel, getModelChain, resolveMaxOutputTokens, runChain } from "@xenoblade/ai";
 
 /** Output token budget for `vision_describe` (includes thinking tokens on reasoning vision models). */
 const VISION_MAX_OUTPUT_TOKENS = 20_480;
+
+/** Total budget for one image across the vision chain. */
+const VISION_DEADLINE_MS = 30_000;
 
 export function createVisionTool(env: Env): ToolSet {
   return {
@@ -38,27 +41,32 @@ export function createVisionTool(env: Env): ToolSet {
       execute: async ({ url, question }) => {
         const started = Date.now();
         try {
-          const model = selectModel(env, { role: "vision" });
-          const visionConfig = getModelChain(env, "vision")[0];
-
-          const result = await generateText({
-            model,
-            messages: [
-              {
-                role: "user",
-                content: [
+          const { value: result } = await runChain({
+            chain: getModelChain(env, "vision"),
+            deadlineAt: started + VISION_DEADLINE_MS,
+            minAttemptMs: 1_000,
+            deadlineError: () => new Error("vision deadline"),
+            attempt: ({ config, remainingMs }) =>
+              generateText({
+                model: createModel(env, config),
+                messages: [
                   {
-                    type: "text",
-                    text:
-                      question ??
-                      "Describe this image in detail. Note any text, objects, people, scenes, charts, or code visible.",
+                    role: "user",
+                    content: [
+                      {
+                        type: "text",
+                        text:
+                          question ??
+                          "Describe this image in detail. Note any text, objects, people, scenes, charts, or code visible.",
+                      },
+                      { type: "image", image: url },
+                    ],
                   },
-                  { type: "image", image: url },
                 ],
-              },
-            ],
-            maxOutputTokens: resolveMaxOutputTokens(visionConfig, VISION_MAX_OUTPUT_TOKENS),
-            timeout: 30_000,
+                maxOutputTokens: resolveMaxOutputTokens(config, VISION_MAX_OUTPUT_TOKENS),
+                maxRetries: 0,
+                timeout: remainingMs,
+              }),
           });
 
           console.log(

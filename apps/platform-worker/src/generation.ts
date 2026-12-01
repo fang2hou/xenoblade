@@ -2,11 +2,14 @@ import { APICallError, generateText, isStepCount, type ModelMessage, type ToolSe
 
 import {
   ADMIN_GENERATION_LIMITS,
+  ChainNext,
   composeSystemPrompt,
   createModel,
   GENERATION_LIMITS,
   getModelChain,
   resolveMaxOutputTokens,
+  runChain,
+  UsageMeter,
 } from "@xenoblade/ai";
 import type {
   AdminActionPlan,
@@ -355,12 +358,6 @@ function classifyErrorCode(error: unknown): string {
   return "GENERATION_FAILED";
 }
 
-function sleep(ms: number): Promise<void> {
-  const { promise, resolve } = Promise.withResolvers<void>();
-  setTimeout(resolve, ms);
-  return promise;
-}
-
 /**
  * Attribute a tool call to its MCP server, or `"builtin"` for a first-party
  * tool. MCP tools are registered as `<server>_<tool>` (see
@@ -518,71 +515,108 @@ async function runGenerationPipeline(
 
   let result: Awaited<ReturnType<typeof generateText>> | undefined;
   let finalReply = "";
-  let extraInputTokens = 0;
-  let extraOutputTokens = 0;
-  let extraCacheReadTokens = 0;
-  let extraCacheWriteTokens = 0;
-  let hasExtraCacheRead = false;
-  let hasExtraCacheWrite = false;
+  const meter = new UsageMeter();
   let usedModel = chain[0]?.id ?? "unknown";
 
-  GENERATION_LOOP: try {
-    for (const [i, config] of chain.entries()) {
-      const isPrimary = i === 0;
-      const attemptStartedAt = Date.now();
-      const remainingMs = chainDeadline - attemptStartedAt;
-      if (remainingMs < MIN_ATTEMPT_MS) {
-        throw new GenerationDeadlineError();
-      }
-      usedModel = config.id;
-      const attemptMaxOutputTokens = resolveMaxOutputTokens(
-        config,
-        adminSession ? ADMIN_GENERATION_LIMITS.maxOutputTokens : GENERATION_LIMITS.maxOutputTokens,
-      );
-      const attemptTimeout = Math.min(
-        adminSession ? ADMIN_GENERATION_LIMITS.timeout.totalMs : GENERATION_LIMITS.timeout.totalMs,
-        remainingMs,
-      );
-      try {
+  try {
+    await runChain({
+      chain,
+      deadlineAt: chainDeadline,
+      minAttemptMs: MIN_ATTEMPT_MS,
+      deadlineError: () => new GenerationDeadlineError(),
+      pauseMs: 3000,
+      // The chain's time is gone, or the output hit its token ceiling:
+      // retrying the same overflowing prompt on another model will not help.
+      isFatal: (error) =>
+        error instanceof GenerationDeadlineError || error instanceof OutputTruncatedError,
+      onFailure: ({ attempt, error, durationMs }) => {
+        const timedOut = isTimeout(error);
+        console.log(
+          JSON.stringify({
+            event: "attempt_failed",
+            messageId: req.messageId,
+            model: attempt.config.id,
+            retryable: isRetryable(error),
+            // Never the message: a provider or a tool may fill it with
+            // request content, which no log may carry in any scope.
+            error: timedOut
+              ? classifyErrorCode(error)
+              : error instanceof Error
+                ? error.name
+                : typeof error,
+            ...(APICallError.isInstance(error) && error.statusCode !== undefined
+              ? { statusCode: error.statusCode }
+              : {}),
+            ...(timedOut ? { attemptDurationMs: durationMs } : {}),
+            ...(error instanceof OutputTruncatedError
+              ? {
+                  finishReason: error.finishReason,
+                  outputTokens: error.outputTokens,
+                  steps: error.steps,
+                }
+              : {}),
+          }),
+        );
+      },
+      attempt: async ({ config, index, isLast, remainingMs }) => {
+        const isPrimary = index === 0;
+        usedModel = config.id;
+        const attemptMaxOutputTokens = resolveMaxOutputTokens(
+          config,
+          adminSession
+            ? ADMIN_GENERATION_LIMITS.maxOutputTokens
+            : GENERATION_LIMITS.maxOutputTokens,
+        );
+        const attemptTimeout = Math.min(
+          adminSession
+            ? ADMIN_GENERATION_LIMITS.timeout.totalMs
+            : GENERATION_LIMITS.timeout.totalMs,
+          remainingMs,
+        );
         const model = createModel(env, config, sessionId);
+        const attemptMeter = meter.attempt();
         const supportsVision = config.vision ?? isPrimary;
         const attemptMessages = supportsVision ? messagesWithImages : messagesTextOnly;
 
-        result = await withDeadline(
-          generateText({
-            model,
-            system,
-            messages: attemptMessages,
-            tools: allTools,
-            // A question for the user or a Runtime-proxied Discord read ends
-            // the current hop cleanly.
-            stopWhen: [isStepCount(MAX_STEPS), stoppedOnAskUser, stoppedOnDiscordRead],
-            // The last step keeps `tools` defined so OpenRouter serializes
-            // `tool_choice: "none"` and keeps the prompt cache warm, paired
-            // with an explicit synthesis notice so the model answers directly.
-            prepareStep: ({ stepNumber, messages }) =>
-              stepNumber >= MAX_STEPS - 1
-                ? {
-                    toolChoice: "none",
-                    messages: [...messages, { role: "user", content: FINAL_STEP_SYNTHESIS_NOTICE }],
-                  }
-                : undefined,
-            maxRetries: 1,
-            timeout: attemptTimeout,
-            maxOutputTokens: attemptMaxOutputTokens,
-            // Omitted, not defaulted: reasoning models reject any temperature but their own.
-            ...(config.temperature !== undefined ? { temperature: config.temperature } : {}),
-          }),
-          remainingMs,
-        );
+        try {
+          result = await withDeadline(
+            generateText({
+              model,
+              system,
+              messages: attemptMessages,
+              tools: allTools,
+              // A question for the user or a Runtime-proxied Discord read ends
+              // the current hop cleanly.
+              stopWhen: [isStepCount(MAX_STEPS), stoppedOnAskUser, stoppedOnDiscordRead],
+              // The last step keeps `tools` defined so OpenRouter serializes
+              // `tool_choice: "none"` and keeps the prompt cache warm, paired
+              // with an explicit synthesis notice so the model answers directly.
+              prepareStep: ({ stepNumber, messages }) =>
+                stepNumber >= MAX_STEPS - 1
+                  ? {
+                      toolChoice: "none",
+                      messages: [
+                        ...messages,
+                        { role: "user", content: FINAL_STEP_SYNTHESIS_NOTICE },
+                      ],
+                    }
+                  : undefined,
+              maxRetries: 1,
+              timeout: attemptTimeout,
+              maxOutputTokens: attemptMaxOutputTokens,
+              onStepEnd: attemptMeter.onStepEnd,
+              // Omitted, not defaulted: reasoning models reject any temperature but their own.
+              ...(config.temperature !== undefined ? { temperature: config.temperature } : {}),
+            }),
+            remainingMs,
+          );
+        } catch (error) {
+          attemptMeter.commit();
+          throw error;
+        }
+        attemptMeter.commit(result.usage);
 
         finalReply = result.text;
-        extraInputTokens = 0;
-        extraOutputTokens = 0;
-        extraCacheReadTokens = 0;
-        extraCacheWriteTokens = 0;
-        hasExtraCacheRead = false;
-        hasExtraCacheWrite = false;
 
         // A run that stopped on a question or a Runtime-proxied Discord read
         // has no final answer text to validate on this hop.
@@ -619,35 +653,36 @@ async function runGenerationPipeline(
               rescueRemainingMs,
             );
             try {
-              const rescue = await withDeadline(
-                generateText({
-                  model,
-                  system,
-                  messages: [
-                    ...attemptMessages,
-                    ...priorMessages,
-                    { role: "user", content: FINAL_STEP_SYNTHESIS_NOTICE },
-                  ],
-                  tools: allTools,
-                  toolChoice: "none",
-                  stopWhen: isStepCount(1),
-                  maxRetries: 0,
-                  timeout: rescueTimeout,
-                  maxOutputTokens: attemptMaxOutputTokens,
-                  ...(config.temperature !== undefined ? { temperature: config.temperature } : {}),
-                }),
-                rescueRemainingMs,
-              );
-              extraInputTokens = rescue.usage.inputTokens ?? 0;
-              extraOutputTokens = rescue.usage.outputTokens ?? 0;
-              if (rescue.usage.inputTokenDetails.cacheReadTokens !== undefined) {
-                extraCacheReadTokens = rescue.usage.inputTokenDetails.cacheReadTokens;
-                hasExtraCacheRead = true;
+              const rescueMeter = meter.attempt();
+              let rescue: Awaited<ReturnType<typeof generateText>>;
+              try {
+                rescue = await withDeadline(
+                  generateText({
+                    model,
+                    system,
+                    messages: [
+                      ...attemptMessages,
+                      ...priorMessages,
+                      { role: "user", content: FINAL_STEP_SYNTHESIS_NOTICE },
+                    ],
+                    tools: allTools,
+                    toolChoice: "none",
+                    stopWhen: isStepCount(1),
+                    maxRetries: 0,
+                    timeout: rescueTimeout,
+                    maxOutputTokens: attemptMaxOutputTokens,
+                    onStepEnd: rescueMeter.onStepEnd,
+                    ...(config.temperature !== undefined
+                      ? { temperature: config.temperature }
+                      : {}),
+                  }),
+                  rescueRemainingMs,
+                );
+              } catch (error) {
+                rescueMeter.commit();
+                throw error;
               }
-              if (rescue.usage.inputTokenDetails.cacheWriteTokens !== undefined) {
-                extraCacheWriteTokens = rescue.usage.inputTokenDetails.cacheWriteTokens;
-                hasExtraCacheWrite = true;
-              }
+              rescueMeter.commit(rescue.usage);
               if (rescue.text.trim() !== "" && !containsLeakedToolMarkup(rescue.text)) {
                 finalReply = rescue.text;
                 rescued = true;
@@ -674,58 +709,21 @@ async function runGenerationPipeline(
             }
           }
           if (!rescued) {
-            if (i < chain.length - 1) continue;
-            if (result.finishReason === "length") {
-              throw new OutputTruncatedError(config.id, outputTokens, result.steps.length);
-            }
-            throw new Error(
-              leakedMarkup
-                ? `${config.id} leaked raw tool markup`
-                : `${config.id} returned empty text`,
-            );
+            const failure =
+              result.finishReason === "length"
+                ? new OutputTruncatedError(config.id, outputTokens, result.steps.length)
+                : new Error(
+                    leakedMarkup
+                      ? `${config.id} leaked raw tool markup`
+                      : `${config.id} returned empty text`,
+                  );
+            // On the last model the failure is logged and thrown like any other.
+            if (isLast) throw failure;
+            throw new ChainNext(failure);
           }
         }
-        break GENERATION_LOOP;
-      } catch (error) {
-        const timedOut = isTimeout(error);
-        console.log(
-          JSON.stringify({
-            event: "attempt_failed",
-            messageId: req.messageId,
-            model: config.id,
-            retryable: isRetryable(error),
-            // Never the message: a provider or a tool may fill it with
-            // request content, which no log may carry in any scope.
-            error: timedOut
-              ? classifyErrorCode(error)
-              : error instanceof Error
-                ? error.name
-                : typeof error,
-            ...(APICallError.isInstance(error) && error.statusCode !== undefined
-              ? { statusCode: error.statusCode }
-              : {}),
-            ...(timedOut ? { attemptDurationMs: Date.now() - attemptStartedAt } : {}),
-            ...(error instanceof OutputTruncatedError
-              ? {
-                  finishReason: error.finishReason,
-                  outputTokens: error.outputTokens,
-                  steps: error.steps,
-                }
-              : {}),
-          }),
-        );
-        // The chain's time is gone, or the output hit its token ceiling:
-        // retrying the same overflowing prompt on another model will not help.
-        if (error instanceof GenerationDeadlineError || error instanceof OutputTruncatedError) {
-          throw error;
-        }
-        // Rethrow as-is: everything in this try (createModel, generateText,
-        // the empty-text check) throws Error instances, so the terminal
-        // failure keeps its original Error shape for the caller.
-        if (i === chain.length - 1) throw error;
-        await sleep(3000);
-      }
-    }
+      },
+    });
   } catch (error) {
     await closeMcpClients(mcpResult.clients);
     const outOfTime = isTimeout(error);
@@ -758,20 +756,13 @@ async function runGenerationPipeline(
   if (!result) throw new Error("unreachable: no generation result");
 
   // Telemetry
-  const baseCacheRead = result.usage.inputTokenDetails.cacheReadTokens;
-  const baseCacheWrite = result.usage.inputTokenDetails.cacheWriteTokens;
+  const totals = meter.total();
   const usage: GenerationUsage = {
     model: usedModel,
-    inputTokens: (result.usage.inputTokens ?? 0) + extraInputTokens,
-    outputTokens: (result.usage.outputTokens ?? 0) + extraOutputTokens,
-    cacheReadTokens:
-      baseCacheRead !== undefined || hasExtraCacheRead
-        ? (baseCacheRead ?? 0) + extraCacheReadTokens
-        : undefined,
-    cacheWriteTokens:
-      baseCacheWrite !== undefined || hasExtraCacheWrite
-        ? (baseCacheWrite ?? 0) + extraCacheWriteTokens
-        : undefined,
+    inputTokens: totals.inputTokens,
+    outputTokens: totals.outputTokens,
+    cacheReadTokens: totals.cacheReadTokens,
+    cacheWriteTokens: totals.cacheWriteTokens,
     durationMs: Date.now() - now,
   };
 
