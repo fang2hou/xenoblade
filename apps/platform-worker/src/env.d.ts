@@ -17,11 +17,6 @@ interface Env {
   BRAVE_ANSWER_API_KEY: string;
   GITHUB_MCP_TOKEN: string;
   ARTIFICIAL_ANALYSIS_API_KEY: string;
-  /**
-   * Context assembly of ADR-017: `1`/`on`/`all` for every guild, or a
-   * comma-separated list of guild ids. Unset keeps the earlier window.
-   */
-  CONTEXT_ASSEMBLY?: string;
   /** Optional owner-approved server administration gate (both required to enable). */
   ADMIN_GUILD_ID?: string;
   ADMIN_OWNER_USER_ID?: string;

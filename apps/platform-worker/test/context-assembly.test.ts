@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { GenerationRequest, HistoryMessage } from "@xenoblade/contracts";
 
 import { assembleContext } from "../src/context";
-import { CONTEXT_POLICY, contextAssemblyEnabled } from "../src/context-policy";
+import { CONTEXT_POLICY } from "../src/context-policy";
 import { createTestD1 } from "./helpers/d1";
 
 const NOW = 1_800_000_000_000;
@@ -48,21 +48,6 @@ const threadRequest = (overrides: Partial<GenerationRequest> = {}) =>
   });
 
 const ids = (decision: { messages: HistoryMessage[] }) => decision.messages.map((m) => m.id);
-
-describe("contextAssemblyEnabled", () => {
-  it.each([
-    [undefined, false],
-    ["", false],
-    ["off", false],
-    ["1", true],
-    ["ON", true],
-    ["all", true],
-    ["g1,g2", true],
-    ["g2", false],
-  ])("reads %j as %s for g1", (value, expected) => {
-    expect(contextAssemblyEnabled(value, "g1")).toBe(expected);
-  });
-});
 
 describe("assembleContext", () => {
   it("keeps every message that fits the budget, oldest first", async () => {

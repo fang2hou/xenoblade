@@ -43,10 +43,9 @@ import {
   reserveGeneration,
   type InteractionRecord,
 } from "./db";
-import { assembleContext, buildContext, resolveCutoff, type ContextDecision } from "./context";
+import { assembleContext, resolveCutoff, type ContextDecision } from "./context";
 import { formatRecallBlock, recallForTurn } from "./recall";
 import { foldConversationSummary, formatSummaryBlock, getValidSummary } from "./summaries";
-import { contextAssemblyEnabled } from "./context-policy";
 import { extractGuildMemoryProposals } from "./memory";
 import { extractSources } from "./sources";
 import { extractSoulProposal, formatSoulSegment, getBotSoul } from "./soul";
@@ -96,7 +95,7 @@ function formatGuildMemoryBlock(memories: readonly GuildMemory[]): string {
 
 /**
  * Store a completed reply as a bot turn in the history index (ADR-017), under
- * the gates of any stored message: the guild's flag is on, the guild is not
+ * the gates of any stored message: the guild is not
  * the DM scope, the channel passed the generation gate and is public right
  * now. Best-effort: a failure costs the index a row, never the reply.
  */
@@ -107,7 +106,6 @@ async function safeRecordBotTurn(
   reply: string,
 ): Promise<void> {
   if (req.scopeId === DM_SCOPE || !channelAllowed) return;
-  if (!contextAssemblyEnabled(env.CONTEXT_ASSEMBLY, req.scopeId)) return;
   if (req.publicChannelIds?.includes(req.channelId) !== true) return;
   try {
     await recordBotTurn(env.DB, {
@@ -472,16 +470,12 @@ async function runGenerationPipeline(
 
   // Context + prompt
   const cutoff = await resolveCutoff(env.DB, req);
-  const assembly = contextAssemblyEnabled(env.CONTEXT_ASSEMBLY, req.scopeId);
-  const contextDecision = assembly
-    ? await assembleContext(env.DB, req, cutoff)
-    : buildContext(req, cutoff);
-  const recallBlock =
-    assembly && !adminSession ? await recallBlockFor(env, req, contextDecision, cutoff, now) : "";
+  const contextDecision = await assembleContext(env.DB, req, cutoff);
+  const recallBlock = adminSession
+    ? ""
+    : await recallBlockFor(env, req, contextDecision, cutoff, now);
   const summaryBlock =
-    assembly && !adminSession && isPublicTurn(req)
-      ? await summaryBlockFor(env, req, cutoff, now)
-      : "";
+    !adminSession && isPublicTurn(req) ? await summaryBlockFor(env, req, cutoff, now) : "";
 
   let persona: string | undefined;
   try {
@@ -964,7 +958,7 @@ async function runGenerationPipeline(
 
   if (askPrompt === undefined && !adminSession) {
     await safeRecordBotTurn(env, req, runtime.channelAllowed, finalReply);
-    if (assembly && runtime.channelAllowed && isPublicTurn(req)) {
+    if (runtime.channelAllowed && isPublicTurn(req)) {
       const fold = foldConversationSummary(env, req, contextDecision, cutoff, Date.now());
       if (ctx?.waitUntil === undefined) await fold;
       else ctx.waitUntil(fold);

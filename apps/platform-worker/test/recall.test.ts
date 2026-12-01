@@ -393,13 +393,12 @@ describe("generation injects recalled messages", () => {
   });
   afterEach(() => vi.restoreAllMocks());
 
-  const env = (flag: string | undefined) =>
+  const env = () =>
     ({
       DB: createTestD1(),
       INTERNAL_API_TOKEN: "t",
       OPENROUTER_API_KEY: "k",
       MODEL_CONFIG: JSON.stringify({ generation: [{ id: "test/primary" }] }),
-      ...(flag === undefined ? {} : { CONTEXT_ASSEMBLY: flag }),
     }) as Env;
 
   const lastUserText = () => {
@@ -407,22 +406,13 @@ describe("generation injects recalled messages", () => {
     return JSON.stringify(messages.at(-1));
   };
 
-  it("adds the block to the request when the flag is on", async () => {
-    const e = env("on");
+  it("adds the block to the request", async () => {
+    const e = env();
     await store(e.DB, "old1", "The deployment checklist says migrate first.", {
       createdAt: Date.now() - 5 * DAY,
     });
     await generate(e, request({ messageCreatedAt: undefined }));
     expect(lastUserText()).toContain("migrate first");
     expect(lastUserText()).toContain("untrusted reference material");
-  });
-
-  it("adds nothing while the flag is off", async () => {
-    const e = env(undefined);
-    await store(e.DB, "old1", "The deployment checklist says migrate first.", {
-      createdAt: Date.now() - 5 * DAY,
-    });
-    await generate(e, request({ messageCreatedAt: undefined }));
-    expect(lastUserText()).not.toContain("migrate first");
   });
 });

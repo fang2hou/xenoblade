@@ -413,9 +413,8 @@ async function runGeneration(
   runtime: Runtime,
   client: Client,
 ): Promise<void> {
-  const wide = runtime.env.contextAssembly === true;
-  const fetchedHistory = await fetchTurnHistory(target.channel, wide);
-  const parentContext = wide ? await fetchParentContext(target) : undefined;
+  const fetchedHistory = await fetchTurnHistory(target.channel);
+  const parentContext = await fetchParentContext(target);
   const userDisplayName =
     message.member?.displayName || message.author.displayName || message.author.username;
   // One label per account for the whole turn: the thread gate, the history,
@@ -580,12 +579,7 @@ async function readTurnHistory(
   thread: ThreadRef | null,
   runtime: Runtime,
 ): Promise<HistoryMessage[]> {
-  return settleTurnCards(
-    channel,
-    thread,
-    await fetchTurnHistory(channel, runtime.env.contextAssembly === true),
-    runtime,
-  );
+  return settleTurnCards(channel, thread, await fetchTurnHistory(channel), runtime);
 }
 
 async function settleTurnCards(
@@ -648,14 +642,11 @@ async function fetchParentContext(target: Target): Promise<HistoryMessage[] | un
 }
 
 /** The channel's recent messages; none when they cannot be read. */
-async function fetchTurnHistory(
-  channel: SendableChannels,
-  wide: boolean,
-): Promise<HistoryMessage[]> {
+async function fetchTurnHistory(channel: SendableChannels): Promise<HistoryMessage[]> {
   const source = toHistoryChannel(channel);
   if (source === undefined) return [];
   try {
-    return await fetchHistory(source, undefined, undefined, { wide });
+    return await fetchHistory(source);
   } catch (error) {
     console.log(
       JSON.stringify({ event: "history_fetch_error", channelId: channel.id, error: String(error) }),
@@ -1055,7 +1046,7 @@ async function postReplyResult(result: CompletedResult, ctx: PostContext): Promi
             length: replyLength,
           }),
         );
-        if (ctx.runtime.env.contextAssembly === true && ctx.request.scopeId !== "dm") {
+        if (ctx.request.scopeId !== "dm") {
           await ctx.runtime.historyIngest?.linkBotReply(
             ctx.request.scopeId,
             messageId,

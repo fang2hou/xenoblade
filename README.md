@@ -85,7 +85,6 @@ See [DEVELOPMENT.md](./DEVELOPMENT.md) for the full local setup, validation, and
 | `ARTIFICIAL_ANALYSIS_API_KEY` | No       | Authenticates the optional Artificial Analysis MCP server               |
 | `ADMIN_GUILD_ID`              | No       | Target guild ID for owner-approved server administration (paired below) |
 | `ADMIN_OWNER_USER_ID`         | No       | Owner Discord user ID for server administration (paired above)          |
-| `CONTEXT_ASSEMBLY`            | No       | ADR-017 context assembly: `on`/`all`, or comma-separated guild IDs      |
 
 ### Discord Runtime (shell environment or host `.env`)
 
@@ -99,7 +98,6 @@ See [DEVELOPMENT.md](./DEVELOPMENT.md) for the full local setup, validation, and
 | `HEALTH_PORT`            | No       | Localhost health server port (defaults to `8397`)                  |
 | `ADMIN_GUILD_ID`         | No       | Must match the Worker value to enable server administration        |
 | `ADMIN_OWNER_USER_ID`    | No       | Must match the Worker value to enable server administration        |
-| `CONTEXT_ASSEMBLY`       | No       | Set (non-empty, not `off`) alongside the Worker value for ADR-017  |
 
 ### External services
 

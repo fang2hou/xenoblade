@@ -10,7 +10,9 @@ A generation's context was whatever the Runtime refetched from Discord, trimmed 
 
 ## Decision
 
-Adopt the proposal's Design B, enabled per deployment by the `CONTEXT_ASSEMBLY` flag (phases 0–1 are unconditional prompt and identity fixes).
+Adopt the proposal's Design B.
+
+_Amendment (2026-12-01):_ the `CONTEXT_ASSEMBLY` rollout flag is removed on both tiers; Design B is the only path for guild conversations. It had been on in production since rollout, so the count-based guild window (50 fetched / 40 returned / 20 parent anchors on a thread's first turn only) is deleted. DMs keep the earlier window — a 40-message / 24k-character / 12k-token newest-wins trim of the requesting user's and the bot's messages — because they have no index, parent, or summaries.
 
 1. **One label per account.** Per generation the Runtime resolves guild nickname → global display name → username once per author and stamps every history message; the Worker forces the triggering user's own label on their messages. Colliding labels get a short id suffix for that generation. Labels are metadata: the prompt forbids echoing them and tells the model to address the triggering user directly.
 2. **Tiered, token-budgeted assembly** (default 12k estimated tokens): pinned items (soul, memory, current message, its reply target, thread starter) are never trimmed; the live window (≤ 60%) is conversation-aware — it follows reply chains, prefers the triggering user's exchange with the bot, and ends at a 6-hour gap; thread parent context (≤ 15%) is re-read every turn using the thread's own id as the cursor (nothing persisted); recalled items (≤ 20%, ≤ 5) come last.
@@ -22,7 +24,7 @@ Adopt the proposal's Design B, enabled per deployment by the `CONTEXT_ASSEMBLY` 
 
 ## Alternatives Considered
 
-- **A — tuned windows + model-driven tools only**: no new durable state but depends on the model noticing missing context; kept as the fallback if flags are turned off.
+- **A — tuned windows + model-driven tools only**: no new durable state but depends on the model noticing missing context; not chosen once Design B shipped; with the flag removed there is no fallback path for guilds.
 - **C — assemble entirely from the D1 index**: makes the index load-bearing before ingest has a freshness guarantee, and still needs the live path for DMs and private threads. Not chosen.
 - **LLM-written recall queries / LLM trigger**: extra latency and cost on every turn for marginal gain; revisit if cue recall proves too narrow.
 

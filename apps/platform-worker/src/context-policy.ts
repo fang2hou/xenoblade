@@ -56,18 +56,3 @@ export const SUMMARY_POLICY = {
   /** Wall-clock budget for the whole summarization chain. */
   deadlineMs: 25_000,
 } as const;
-
-/**
- * Whether the context assembly of ADR-017 is on for a guild. `CONTEXT_ASSEMBLY`
- * is `1`, `true`, `on`, or `all` for every guild, or a comma-separated list of
- * guild ids; unset or anything else keeps the earlier window.
- */
-export function contextAssemblyEnabled(value: string | undefined, guildId: string): boolean {
-  const raw = value?.trim().toLowerCase() ?? "";
-  if (raw === "") return false;
-  if (["1", "true", "on", "all"].includes(raw)) return true;
-  return raw
-    .split(",")
-    .map((id) => id.trim())
-    .includes(guildId.toLowerCase());
-}
