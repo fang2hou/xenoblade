@@ -801,6 +801,81 @@ export async function getIndexedMessageById(
   return row === null ? null : toMessage(row);
 }
 
+/** A stored message found by recall, with what ranking needs to know of it. */
+export interface RecalledCandidate extends IndexedMessage {
+  /** FTS5's rank: smaller is a better match. */
+  rank: number;
+  /** Author of the message this one replies to, when stored. */
+  repliedToAuthorId: string | null;
+}
+
+export interface RecallQuery extends ReadScope {
+  /** Words of which any may match; each is quoted, so none reads as FTS5 syntax. */
+  tokens: readonly string[];
+  /** Candidates to read before ranking. */
+  limit: number;
+}
+
+/**
+ * Candidates for automatic recall: stored messages matching any of the words,
+ * best matches first, under every scope check a read carries. The caller
+ * ranks, filters, and budgets them.
+ */
+export async function recallCandidates(
+  db: D1Database,
+  query: RecallQuery,
+): Promise<RecalledCandidate[]> {
+  const words = [...new Set(query.tokens.filter((token) => token !== ""))].slice(
+    0,
+    MAX_QUERY_TOKENS,
+  );
+  if (words.length === 0 || readsNothing(query)) return [];
+  const match = words.map((word) => `"${word.replaceAll('"', '""')}"`).join(" OR ");
+  const bind = new Binds();
+  const where = scopeTerms(bind, query);
+  where.push(`guild_messages_fts MATCH ${bind.add(match)}`);
+  const { results } = await db
+    .prepare(
+      `SELECT ${GM_COLUMNS}, fts.rank AS rank, trig.author_id AS replied_to_author_id
+       FROM guild_messages_fts AS fts
+       JOIN guild_messages AS gm ON gm.id = fts.rowid
+       LEFT JOIN guild_messages AS trig
+         ON trig.guild_id = gm.guild_id AND trig.message_id = gm.reply_to_id
+       WHERE ${where.join(" AND ")}
+       ORDER BY fts.rank, gm.created_at DESC, gm.message_id DESC
+       LIMIT ${bind.add(query.limit)}`,
+    )
+    .bind(...bind.values)
+    .all<MessageRow & { rank: number; replied_to_author_id: string | null }>();
+  return (results ?? []).map((row) => ({
+    ...toMessage(row),
+    rank: row.rank,
+    repliedToAuthorId: row.replied_to_author_id,
+  }));
+}
+
+/**
+ * Whether the user has had the bot answer them in the guild since `sinceMs`:
+ * a stored bot turn replying to one of their stored messages.
+ */
+export async function userHasBotTurns(
+  db: D1Database,
+  query: { guildId: string; userId: string; sinceMs: number },
+): Promise<boolean> {
+  const row = await db
+    .prepare(
+      `SELECT 1 AS found FROM guild_messages AS bot
+       JOIN guild_messages AS trig
+         ON trig.guild_id = bot.guild_id AND trig.message_id = bot.reply_to_id
+       WHERE bot.guild_id = ?1 AND bot.kind = 'bot_turn' AND trig.author_id = ?2
+         AND bot.created_at >= ?3
+       LIMIT 1`,
+    )
+    .bind(query.guildId, query.userId, query.sinceMs)
+    .first<{ found: number }>();
+  return row !== null;
+}
+
 /**
  * The conversation around one message: up to `before` earlier and `after`
  * later messages of its channel, oldest first, the requested message marked

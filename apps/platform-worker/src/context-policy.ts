@@ -23,6 +23,24 @@ export const CONTEXT_POLICY = {
   messageOverheadTokens: 8,
 } as const;
 
+/** Automatic recall of older messages (ADR-017): when it runs and how much it may add. */
+export const RECALL_POLICY = {
+  /** Most messages one turn recalls. */
+  maxMessages: 5,
+  /** Most estimated tokens of recalled text, with a small framing cost per message. */
+  maxTokens: 1_200,
+  /** Longest excerpt of one recalled message, in characters. */
+  messageChars: 400,
+  /** Words of the request used as the query. */
+  queryWords: 8,
+  /** Matches read before ranking. */
+  candidateLimit: 30,
+  /** Half-life of the recency term of the ranking, in days. */
+  recencyHalfLifeDays: 14,
+  /** A live window with fewer messages from the user than this counts as a cold return. */
+  coldReturnMessages: 4,
+} as const;
+
 /**
  * Whether the context assembly of ADR-017 is on for a guild. `CONTEXT_ASSEMBLY`
  * is `1`, `true`, `on`, or `all` for every guild, or a comma-separated list of
