@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { generateText } from "ai";
 import type * as Ai from "ai";
+import { setModelChainsForTest } from "@xenoblade/ai";
 import type * as AiPackage from "@xenoblade/ai";
 import type { ThreadShouldReplyRequest } from "@xenoblade/contracts";
 
@@ -24,13 +25,13 @@ vi.mock("@xenoblade/ai", async (importOriginal) => {
 const TOKEN = "test-internal-token";
 
 function makeEnv(db = createTestD1()): Env {
+  setModelChainsForTest({
+    summarization: [{ id: "test/primary-gate" }, { id: "test/fallback-gate" }],
+  });
   return {
     DB: db,
     INTERNAL_API_TOKEN: TOKEN,
     OPENROUTER_API_KEY: "test-key",
-    MODEL_CONFIG: JSON.stringify({
-      summarization: [{ id: "test/primary-gate" }, { id: "test/fallback-gate" }],
-    }),
   } as Env;
 }
 
@@ -111,21 +112,6 @@ describe("handleThreadShouldReply", () => {
     expect(await handleThreadShouldReply(env, validBody({ scopeId: "dm" }))).toEqual({
       status: "error",
       code: "invalid_body",
-    });
-    expect(generateText).not.toHaveBeenCalled();
-  });
-
-  it("returns shouldReply false without calling the model when the guild or channel is disallowed", async () => {
-    const env = makeEnv();
-    await env.DB.prepare(
-      "INSERT INTO guild_config (guild_id, enabled, allow_channels_json) VALUES ('g1', 1, ?1)",
-    )
-      .bind(JSON.stringify(["other-channel"]))
-      .run();
-
-    expect(await handleThreadShouldReply(env, validBody())).toEqual({
-      status: "ok",
-      shouldReply: false,
     });
     expect(generateText).not.toHaveBeenCalled();
   });

@@ -66,13 +66,6 @@ async function store(
   expect(await ingest(db, request, now)).toMatchObject({ status: "ok", upserted: upserts.length });
 }
 
-async function allow(db: D1Database, guildId: string, channels: string[]): Promise<void> {
-  await db
-    .prepare("INSERT INTO guild_config (guild_id, allow_channels_json) VALUES (?1, ?2)")
-    .bind(guildId, JSON.stringify(channels))
-    .run();
-}
-
 async function rowCount(
   db: D1Database,
   table: "guild_messages" | "guild_messages_fts",
@@ -136,7 +129,6 @@ function search(db: D1Database, query: string, extra: object = {}) {
   return searchIndexedMessages(db, {
     guildId: G1,
     query,
-    allowedChannels: null,
     limit: 10,
     now: NOW,
     ...extra,
@@ -147,7 +139,6 @@ function recent(db: D1Database, channelId: string, extra: object = {}) {
   return getRecentIndexedMessages(db, {
     guildId: G1,
     channelId,
-    allowedChannels: null,
     limit: 20,
     now: NOW,
     ...extra,
@@ -160,7 +151,6 @@ function context(db: D1Database, messageId: string, before = 5, after = 5) {
     messageId,
     before,
     after,
-    allowedChannels: null,
     now: NOW,
   });
 }
@@ -297,7 +287,6 @@ describe("handleMessageIngest", () => {
       status: "ok",
       upserted: 1,
       deleted: 0,
-      skipped: 0,
       rejected: 0,
       pruned: 0,
     });
@@ -416,7 +405,7 @@ describe("handleMessageIngest", () => {
     ]);
   });
 
-  it("stores every channel of a guild without an allowlist", async () => {
+  it("stores every channel of a guild", async () => {
     const db = createTestD1();
 
     const result = await ingest(db, {
@@ -425,40 +414,8 @@ describe("handleMessageIngest", () => {
       deletes: [],
     });
 
-    expect(result).toMatchObject({ status: "ok", upserted: 2, skipped: 0 });
+    expect(result).toMatchObject({ status: "ok", upserted: 2 });
     expect(await storedIds(db)).toEqual([mid(1), mid(2)]);
-  });
-
-  it("skips messages of channels the guild does not allow, a thread through its parent", async () => {
-    const db = createTestD1();
-    await allow(db, G1, [C1]);
-
-    const result = await ingest(db, {
-      guildId: G1,
-      upserts: [
-        message(1, { channelId: C1 }),
-        message(2, { channelId: C2 }),
-        message(3, { channelId: THREAD, parentChannelId: C1 }),
-        message(4, { channelId: THREAD, parentChannelId: C2 }),
-      ],
-      deletes: [],
-    });
-
-    expect(result).toMatchObject({ status: "ok", upserted: 2, skipped: 2 });
-    expect(await storedIds(db)).toEqual([mid(1), mid(3)]);
-    expect(await rowCount(db, "guild_messages_fts")).toBe(2);
-  });
-
-  it("stores nothing for a disabled guild, yet still removes what was deleted", async () => {
-    const db = createTestD1();
-    await store(db, [message(1)]);
-    await db.prepare("INSERT INTO guild_config (guild_id, enabled) VALUES (?1, 0)").bind(G1).run();
-
-    const result = await ingest(db, { guildId: G1, upserts: [message(2)], deletes: [mid(1)] });
-
-    expect(result).toMatchObject({ status: "ok", upserted: 0, skipped: 1, deleted: 1 });
-    expect(await storedIds(db)).toEqual([]);
-    expect(await rowCount(db, "guild_messages_fts")).toBe(0);
   });
 
   it("removes a deleted message from both tables, only within its own guild", async () => {
@@ -643,28 +600,11 @@ describe("getRecentIndexedMessages", () => {
         await getRecentIndexedMessages(db, {
           guildId: G2,
           channelId: C1,
-          allowedChannels: null,
           limit: 20,
           now: NOW,
         }),
       ),
     ).toEqual([mid(60)]);
-  });
-
-  it("reads only allowlisted channels, a thread through its parent", async () => {
-    const db = await seeded();
-    // THREAD's parent is C1.
-    await db
-      .prepare("UPDATE guild_messages SET parent_channel_id = ?1 WHERE channel_id = ?2")
-      .bind(C1, THREAD)
-      .run();
-
-    expect(found(await recent(db, C2, { allowedChannels: [C1] }))).toEqual([]);
-    expect(found(await recent(db, THREAD, { allowedChannels: [C1] }))).toEqual([mid(51)]);
-    expect(await recent(db, THREAD, { allowedChannels: [C2] })).toEqual([]);
-    // A thread listed in its own right is admitted too.
-    expect(found(await recent(db, THREAD, { allowedChannels: [THREAD] }))).toEqual([mid(51)]);
-    expect(await recent(db, C1, { allowedChannels: [] })).toEqual([]);
   });
 
   it("pages backwards from a message id", async () => {
@@ -750,20 +690,6 @@ describe("searchIndexedMessages", () => {
 
     expect(found(await search(db, "guild"))).toEqual([mid(5)]);
     expect(found(await search(db, "rust", { guildId: G2 }))).toEqual([mid(9)]);
-  });
-
-  it("honors the channel allowlist, a thread through its parent", async () => {
-    const db = await seeded();
-    await db
-      .prepare("UPDATE guild_messages SET parent_channel_id = ?1 WHERE channel_id = ?2")
-      .bind(C1, THREAD)
-      .run();
-
-    expect(found(await search(db, "thread", { allowedChannels: [C1] }))).toEqual([mid(6)]);
-    expect(found(await search(db, "thread", { allowedChannels: [THREAD] }))).toEqual([mid(6)]);
-    expect(await search(db, "thread", { allowedChannels: [C2] })).toEqual([]);
-    expect(found(await search(db, "guild next", { allowedChannels: [C2] }))).toEqual([mid(5)]);
-    expect(await search(db, "rust", { allowedChannels: [] })).toEqual([]);
   });
 
   it("narrows by channel, author, and time", async () => {
@@ -854,29 +780,16 @@ describe("getIndexedMessageContext", () => {
     expect(only.map((m) => [m.messageId, m.isAnchor])).toEqual([[mid(3), true]]);
   });
 
-  it("returns nothing for an anchor outside the guild, the allowlist, or the window", async () => {
+  it("returns nothing for an anchor outside the guild or the window", async () => {
     const db = await seeded();
     const staleAt = NOW - HISTORY_RETENTION_MS - 1;
     await store(db, [message(70, { createdAt: staleAt, updatedAt: staleAt })], G1, staleAt + 1_000);
-    const inGuild = (messageId: string, allowedChannels: string[] | null) =>
-      getIndexedMessageContext(db, {
-        guildId: G1,
-        messageId,
-        before: 5,
-        after: 5,
-        allowedChannels,
-        now: NOW,
-      });
-
     expect(await context(db, "unknown")).toEqual([]);
     expect(await context(db, mid(50))).toEqual([]);
     expect(await context(db, mid(70))).toEqual([]);
-    expect(await inGuild(mid(40), null)).toEqual([
+    expect(await context(db, mid(40))).toEqual([
       expect.objectContaining({ messageId: mid(40), isAnchor: true }),
     ]);
-    expect(await inGuild(mid(40), [C2])).toEqual([expect.objectContaining({ messageId: mid(40) })]);
-    expect(await inGuild(mid(40), [C1])).toEqual([]);
-    expect(await inGuild(mid(40), [])).toEqual([]);
   });
 });
 
@@ -977,7 +890,6 @@ describe("reads honor which channels are public now", () => {
         messageId,
         before: 5,
         after: 5,
-        allowedChannels: null,
         now: NOW,
         ...scope,
       });
@@ -997,18 +909,6 @@ describe("reads honor which channels are public now", () => {
 
     expect(await recent(db, THREAD, { publicChannelIds: [C1] })).toEqual([]);
     expect(found(await recent(db, THREAD, { publicChannelIds: [THREAD] }))).toEqual([mid(3)]);
-  });
-
-  it("reads only channels that are both allowlisted and public", async () => {
-    const db = await seeded();
-    // C1 is allowlisted but no longer public; C2 is public but not allowlisted.
-    const scope = { allowedChannels: [C1], publicChannelIds: [C2, THREAD] };
-
-    // The thread passes both: public in its own right, allowlisted through its parent.
-    expect(found(await search(db, "message", scope))).toEqual([mid(3)]);
-    expect(found(await recent(db, THREAD, scope))).toEqual([mid(3)]);
-    expect(await recent(db, C1, scope)).toEqual([]);
-    expect(await recent(db, C2, scope)).toEqual([]);
   });
 });
 
@@ -1030,7 +930,6 @@ describe("reads honor the triggering user's truncation", () => {
       messageId,
       before: 5,
       after: 5,
-      allowedChannels: null,
       now: NOW,
       ...scope,
     });

@@ -29,9 +29,6 @@ import {
 /** The Worker client a `ThreadSessions` sends session requests with. */
 type Send = NonNullable<ThreadSessionsOptions["send"]>;
 
-/** The Worker client a `ThreadSessions` asks about channels with. */
-type Ask = NonNullable<ThreadSessionsOptions["ask"]>;
-
 const GUILD = "g1";
 const CHANNEL = "c1";
 const THREAD = "t1";
@@ -50,9 +47,9 @@ function session(overrides: Partial<ThreadSession> = {}): ThreadSession {
   };
 }
 
-/** A `ThreadSessions` whose every request goes to `send` and `ask`. */
-function sessions(send: Send, ask?: Ask): ThreadSessions {
-  return new ThreadSessions({ workerUrl: "https://worker", token: "token", send, ask });
+/** A `ThreadSessions` whose every request goes to `send`. */
+function sessions(send: Send): ThreadSessions {
+  return new ThreadSessions({ workerUrl: "https://worker", token: "token", send });
 }
 
 /** A Worker that answers each session request from a script, and records what it was asked. */
@@ -498,35 +495,6 @@ describe("ThreadSessions", () => {
   afterEach(() => {
     vi.restoreAllMocks();
     vi.useRealTimers();
-  });
-
-  describe("isChannelAllowed", () => {
-    const channel = { guildId: GUILD, channelId: CHANNEL };
-
-    it("asks the Worker whether it answers in the channel", async () => {
-      const ask = vi.fn<Ask>(async () => ({ status: "ok", allowed: false }));
-
-      expect(await sessions(stubWorker().send, ask).isChannelAllowed(channel)).toBe(false);
-      expect(ask).toHaveBeenCalledWith(channel);
-    });
-
-    it("answers null when the Worker cannot be asked, so no caller acts on a guess", async () => {
-      const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
-      const failing = sessions(
-        stubWorker().send,
-        vi.fn<Ask>(async () => {
-          throw new Error("Worker HTTP 503");
-        }),
-      );
-      const refusing = sessions(
-        stubWorker().send,
-        vi.fn<Ask>(async () => ({ status: "error", code: "invalid_body" })),
-      );
-
-      expect(await failing.isChannelAllowed(channel)).toBeNull();
-      expect(await refusing.isChannelAllowed(channel)).toBeNull();
-      expect(log).toHaveBeenCalledTimes(1);
-    });
   });
 
   it("asks the Worker whether a thread is followed — naming its guild — and remembers the answer", async () => {

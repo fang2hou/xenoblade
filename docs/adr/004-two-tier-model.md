@@ -28,7 +28,7 @@ type ModelRole = "generation" | "summarization" | "transcription" | "vision";
 | `transcription` | Audio-to-text                               | `transcription` |
 | `vision`        | Image description for text-only models      | `vision`        |
 
-Each role is an ordered **model chain** (`MODEL_CONFIG` Worker var; defaults in `packages/ai`) with provider fallbacks, so the primary can fail over without code changes. `selectModel(role)` picks the head of the chain.
+Each role is an ordered **model chain** (defaults in `packages/ai`) with provider fallbacks, so the primary can fail over without code changes. `selectModel(role)` picks the head of the chain.
 
 _Evolution note:_ the original decision defined three roles; `vision` was added when fallback models without native image input entered the generation chain (the `vision_describe` tool delegates to it). The transcription role is configured but not yet wired — no voice handling ships today.
 
@@ -57,6 +57,8 @@ _Amendment (2026-11-26):_ Review Trigger #2 has fired for DeepSeek routing (PR #
 **Negative:** two model calls per `read_url` invocation (latency); a weak summarizer starves the generation model; several model configurations to maintain.
 
 **Neutral:** the summarization prompt is tuned for extraction (preserve numbers, dates, names, quotes; drop navigation/ads); on summarizer failure `read_url` falls back to truncating raw text — tool availability survives at the cost of token efficiency.
+
+_Amendment (2026-12-01):_ the `MODEL_CONFIG` override is removed. It was never set in production; the chains live only in `packages/ai`, and tests pin them through `setModelChainsForTest`.
 
 ## Review Triggers
 

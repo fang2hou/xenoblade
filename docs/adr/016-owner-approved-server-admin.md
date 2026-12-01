@@ -37,7 +37,7 @@ Production evidence: a "summarize last week of a busy channel" admin turn hit `a
 
 **Budget awareness, never a failed turn.** The Runtime sends an `AdminReadBudget` on every call of an admin turn (hop, max hops, reads used, reads per hop, optional `closedReason: "deadline"`). The Worker states it to the model (system prompt up front, and a "hop N of 20 used" line on every hop) so it plans fewer, bigger paged reads and stops early. When no hops remain, or the time allowance is spent, the Worker withholds `discord_api_read` and tells the model reads are closed; the model must answer with what it gathered and say what was not read. A failed read (or a failed read proxy) comes back as an error result in the read block, not as a failed turn. Only truly unrecoverable errors still fail the turn.
 
-**Index first for public channels.** Admin sessions already mount the history tools; they read only allowlisted channels that are public now (never the private admin channel, which is not indexed, ADR-017) over the last 90 days. The admin prompt tells the model to prefer `get_recent_messages` / `search_chat_history` for public channels (no hop, no Discord REST) and keep paged REST reads for private channels or windows the index lacks.
+**Index first for public channels.** Admin sessions already mount the history tools; they read only channels that are public now (never the private admin channel, which is not indexed, ADR-017) over the last 90 days. The admin prompt tells the model to prefer `get_recent_messages` / `search_chat_history` for public channels (no hop, no Discord REST) and keep paged REST reads for private channels or windows the index lacks.
 
 ## Alternatives Considered
 

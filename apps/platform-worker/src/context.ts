@@ -1,14 +1,8 @@
 import type { GenerationRequest, HistoryMessage } from "@xenoblade/contracts";
 
 import { CONTEXT_POLICY } from "./context-policy";
-import { DM_SCOPE, getGuildAllowlist, getUserContextState } from "./db";
+import { DM_SCOPE, getUserContextState } from "./db";
 import { getIndexedMessageById, type IndexedMessage } from "./history-index";
-
-// ── Context budgets ───────────────────────────────────────────────────────
-
-const MAX_CONTEXT_MESSAGES = 40;
-const MAX_CONTEXT_CHARS = 24_000;
-const MAX_CONTEXT_TOKENS = 12_000;
 
 // ── Types ─────────────────────────────────────────────────────────────────
 
@@ -107,73 +101,6 @@ function estimateTokens(text: string): number {
   return cjk + Math.ceil(other / 4);
 }
 
-/**
- * Trim from the oldest end until every budget is satisfied: at most
- * {@link MAX_CONTEXT_MESSAGES} messages, {@link MAX_CONTEXT_CHARS} Unicode
- * chars, and {@link MAX_CONTEXT_TOKENS} estimated tokens. The most recent
- * messages are always preferred.
- */
-function enforceLimits(messages: HistoryMessage[]): HistoryMessage[] {
-  const result: HistoryMessage[] = [];
-  let totalChars = 0;
-  let totalTokens = 0;
-  for (let i = messages.length - 1; i >= 0; i--) {
-    if (result.length >= MAX_CONTEXT_MESSAGES) break;
-    const message = messages[i];
-    if (message === undefined) continue;
-    const chars = Array.from(message.text).length;
-    const tokens = estimateTokens(message.text);
-    if (totalChars + chars > MAX_CONTEXT_CHARS) break;
-    if (totalTokens + tokens > MAX_CONTEXT_TOKENS) break;
-    totalChars += chars;
-    totalTokens += tokens;
-    result.push(message);
-  }
-  result.reverse();
-  return result;
-}
-
-// ── Public API ────────────────────────────────────────────────────────────
-
-/**
- * The discussion that led up to a started thread, then the thread's own
- * history, each message once: a message present in both — the starter, for
- * one — keeps its place among the anchors, where it was said.
- */
-function withAnchors(req: GenerationRequest): HistoryMessage[] {
-  const anchors = req.anchorHistory ?? [];
-  if (anchors.length === 0) return req.history;
-  const seen = new Set(anchors.map((message) => message.id));
-  return [...anchors, ...req.history.filter((message) => !seen.has(message.id))];
-}
-
-/**
- * Build context from the history provided in the request.
- *
- * - Excludes the current message and anything older than `resetAt` — for
- *   `anchorHistory` (the parent-channel discussion a thread was started from,
- *   ADR-003 amendment) and `history` alike, anchors read first.
- * - **Thread**: every surviving message.
- * - **Channel**: every surviving message in a guild — when someone asks about
- *   what another member just said, the whole recent conversation is what makes
- *   the question answerable. A DM keeps only the requesting user's messages
- *   and the bot's replies (defense in depth, ADR-011 §3).
- * - The budgets keep the most recent messages, so a long thread history
- *   crowds out the oldest anchors first.
- * - An empty result degrades to `mode: "none"` so generation answers only the
- *   current message.
- */
-export function buildContext(req: GenerationRequest, resetAt: number): ContextDecision {
-  const isThread = isThreadContainer(req.containerId);
-  const visible = withAnchors(req).filter((message) => isWithinContext(req, message, resetAt));
-
-  const capped = enforceLimits(visible);
-  if (capped.length === 0) {
-    return { mode: "none", messages: [] };
-  }
-  return { mode: isThread ? "thread" : "channel", messages: capped };
-}
-
 // ── Assembly (ADR-017) ────────────────────────────────────────────────────
 
 function costOf(message: HistoryMessage): number {
@@ -217,16 +144,13 @@ async function pinnedMessages(
   if (threadOf(req) !== null) pin(known.get(req.channelId));
 
   const readable = req.scopeId !== DM_SCOPE && req.publicChannelIds !== undefined;
-  let allowlist: Promise<string[] | null> | undefined;
   let next = req.reference?.messageId ?? null;
   for (let hop = 0; hop < CONTEXT_POLICY.replyChainHops && next !== null; hop++) {
     if (next === req.messageId || (hop > 0 && seen.has(next))) break;
     let message = known.get(next);
     if (message === undefined && readable) {
-      allowlist ??= getGuildAllowlist(db, req.scopeId);
       const stored = await getIndexedMessageById(db, {
         guildId: req.scopeId,
-        allowedChannels: await allowlist,
         ...(req.publicChannelIds === undefined ? {} : { publicChannelIds: req.publicChannelIds }),
         resetAt: cutoff,
         containerChannelId: req.channelId,
@@ -254,15 +178,15 @@ async function pinnedMessages(
  * 3. **Parent context**: a thread's parent-channel discussion from before the
  *    thread, whatever room the thread's own history leaves, at most a share.
  *
- * Everything is cut at the user's cutoff. A DM keeps the earlier window.
+ * Everything is cut at the user's cutoff. A DM has no parent context and no
+ * stored index to follow reply chains into, so only the live window and the
+ * messages it already carries count.
  */
 export async function assembleContext(
   db: D1Database,
   req: GenerationRequest,
   cutoff: number,
 ): Promise<ContextDecision> {
-  if (req.scopeId === DM_SCOPE) return buildContext(req, cutoff);
-
   const total = CONTEXT_POLICY.totalTokens;
   const ownHistory = req.history.filter((message) => isWithinContext(req, message, cutoff));
   const anchors = (req.anchorHistory ?? []).filter((message) =>
@@ -323,7 +247,8 @@ export async function assembleContext(
     taken.add(message.id);
   }
 
-  const messages = [...parent, ...pinned, ...live]
+  // Collected newest first; reversed so that messages sent at the same instant keep their order.
+  const messages = [...parent.toReversed(), ...pinned, ...live.toReversed()]
     .map((message, order) => ({ message, order }))
     .toSorted((a, b) => a.message.createdAt - b.message.createdAt || a.order - b.order)
     .map(({ message }) => message);

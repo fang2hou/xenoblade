@@ -38,7 +38,7 @@ The self-hosted `discord.js` runtime owns the Discord Gateway, REST API, and int
 
 ### `2` Conversation, Threads, and Guild History
 
-Mentions in text channels open auto-followed discussion threads gated by a deterministic filter and a semantic relevance check, while a rolling 90-day D1 FTS5 index lets the assistant search public allowlisted guild channels. Replies automatically follow the conversation language and fall back to a `reply.md` attachment when long outputs would flood a channel.
+Mentions in text channels open auto-followed discussion threads gated by a deterministic filter and a semantic relevance check, while a rolling 90-day D1 FTS5 index lets the assistant search public guild channels. Replies automatically follow the conversation language and fall back to a `reply.md` attachment when long outputs would flood a channel.
 
 ### `3` Web Search, Page Reading, Vision, and MCP
 
@@ -102,7 +102,7 @@ See [DEVELOPMENT.md](./DEVELOPMENT.md) for the full local setup, validation, and
 ### External services
 
 - Required: Discord application, Cloudflare (Workers and D1), Charm Hyper and/or OpenRouter, and a self-hosted Docker host with a container registry for the runtime.
-- Optional: Brave Search/Answer APIs and remote MCP servers (Context7, GitHub, Artificial Analysis).
+- Optional: Brave Search/Answer APIs and remote MCP servers (GitHub, Artificial Analysis).
 
 </details>
 

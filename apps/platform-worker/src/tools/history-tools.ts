@@ -1,7 +1,7 @@
 import { jsonSchema, tool } from "ai";
 import type { ToolSet } from "ai";
 
-import { DM_SCOPE, getGuildAllowlist } from "../db";
+import { DM_SCOPE } from "../db";
 import { isRecord } from "../guards";
 import {
   getIndexedMessageContext,
@@ -105,16 +105,10 @@ type SearchInput = {
 };
 type ContextInput = { message_id: string; before?: number; after?: number };
 
-/** A history tool's reach: the generation's guild and channel, and the guild's channel allowlist. */
-interface HistoryScope extends HistoryToolContext {
-  allowedChannels: () => Promise<string[] | null>;
-}
-
-/** What every read of one generation is bound to, with the guild's allowlist resolved. */
-async function readScope(scope: HistoryScope, now: number) {
+/** What every read of one generation is bound to. */
+function readScope(scope: HistoryToolContext, now: number) {
   return {
     guildId: scope.scopeId,
-    allowedChannels: await scope.allowedChannels(),
     ...(scope.publicChannelIds === undefined ? {} : { publicChannelIds: scope.publicChannelIds }),
     resetAt: scope.resetAt,
     containerChannelId: scope.channelId,
@@ -318,7 +312,7 @@ function logReadFailed(
   );
 }
 
-function createRecentMessagesTool(scope: HistoryScope) {
+function createRecentMessagesTool(scope: HistoryToolContext) {
   return tool({
     description:
       "Read recent messages of one public channel in this server — the last 90 days, oldest first. " +
@@ -357,7 +351,7 @@ function createRecentMessagesTool(scope: HistoryScope) {
       const startedAt = Date.now();
       try {
         const messages = await getRecentIndexedMessages(scope.db, {
-          ...(await readScope(scope, startedAt)),
+          ...readScope(scope, startedAt),
           channelId,
           ...(input.before_message_id === undefined
             ? {}
@@ -374,7 +368,7 @@ function createRecentMessagesTool(scope: HistoryScope) {
   });
 }
 
-function createSearchTool(scope: HistoryScope) {
+function createSearchTool(scope: HistoryToolContext) {
   return tool({
     description:
       "Search the last 90 days of this server's public channels. Put in `query` the keywords exactly as they were written — names, terms, numbers. " +
@@ -427,7 +421,7 @@ function createSearchTool(scope: HistoryScope) {
       const startedAt = Date.now();
       try {
         const messages = await searchIndexedMessages(scope.db, {
-          ...(await readScope(scope, startedAt)),
+          ...readScope(scope, startedAt),
           query: input.query,
           ...(input.channel_id === undefined ? {} : { channelId: input.channel_id }),
           ...(input.author_name === undefined ? {} : { authorName: input.author_name }),
@@ -445,7 +439,7 @@ function createSearchTool(scope: HistoryScope) {
   });
 }
 
-function createMessageContextTool(scope: HistoryScope) {
+function createMessageContextTool(scope: HistoryToolContext) {
   return tool({
     description:
       "Read the conversation around one stored message — the `messageId` of a search_chat_history or get_recent_messages result. " +
@@ -475,7 +469,7 @@ function createMessageContextTool(scope: HistoryScope) {
       const startedAt = Date.now();
       try {
         const context = await getIndexedMessageContext(scope.db, {
-          ...(await readScope(scope, startedAt)),
+          ...readScope(scope, startedAt),
           messageId: input.message_id,
           before: clampCount(input.before, DEFAULT_CONTEXT_NEIGHBORS, 0, MAX_CONTEXT_NEIGHBORS),
           after: clampCount(input.after, DEFAULT_CONTEXT_NEIGHBORS, 0, MAX_CONTEXT_NEIGHBORS),
@@ -502,26 +496,17 @@ function createMessageContextTool(scope: HistoryScope) {
  * `search_chat_history`, and `get_message_context`.
  *
  * They read only stored messages of the generation's guild, within the last
- * 90 days, in the channels of the guild's allowlist that are public now, and
+ * 90 days, in the channels that are public now, and
  * — in the channel the generation runs in — no further back than the
  * triggering user's context truncation. A DM has no guild history to reach,
  * so a DM generation gets none of these tools.
  */
 export function createHistoryTools(context: HistoryToolContext): ToolSet {
-  const { scopeId, db } = context;
-  if (scopeId === DM_SCOPE) return {};
+  if (context.scopeId === DM_SCOPE) return {};
 
-  let allowlist: Promise<string[] | null> | undefined;
-  const scope: HistoryScope = {
-    ...context,
-    allowedChannels: () => {
-      if (allowlist === undefined) allowlist = getGuildAllowlist(db, scopeId);
-      return allowlist;
-    },
-  };
   return {
-    get_recent_messages: createRecentMessagesTool(scope),
-    search_chat_history: createSearchTool(scope),
-    get_message_context: createMessageContextTool(scope),
+    get_recent_messages: createRecentMessagesTool(context),
+    search_chat_history: createSearchTool(context),
+    get_message_context: createMessageContextTool(context),
   };
 }

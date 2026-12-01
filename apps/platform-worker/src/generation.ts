@@ -34,7 +34,6 @@ import {
   GenerationBudgetExceededError,
   getGuildMemory,
   getRecentSources,
-  getRuntimeConfig,
   getUserMemory,
   markUserInteraction,
   recordInteraction,
@@ -99,13 +98,8 @@ function formatGuildMemoryBlock(memories: readonly GuildMemory[]): string {
  * the DM scope, the channel passed the generation gate and is public right
  * now. Best-effort: a failure costs the index a row, never the reply.
  */
-async function safeRecordBotTurn(
-  env: Env,
-  req: GenerationRequest,
-  channelAllowed: boolean,
-  reply: string,
-): Promise<void> {
-  if (req.scopeId === DM_SCOPE || !channelAllowed) return;
+async function safeRecordBotTurn(env: Env, req: GenerationRequest, reply: string): Promise<void> {
+  if (req.scopeId === DM_SCOPE) return;
   if (req.publicChannelIds?.includes(req.channelId) !== true) return;
   try {
     await recordBotTurn(env.DB, {
@@ -441,12 +435,6 @@ async function runGenerationPipeline(
   now: number,
   ctx: ExecutionContext | undefined,
 ): Promise<GenerationResult> {
-  // Runtime gate
-  const runtime = await getRuntimeConfig(env.DB, req.scopeId, req.channelId, req.parentChannelId);
-  if (!runtime.enabled || !runtime.channelAllowed) {
-    return { status: "rejected", requestId, code: "disabled" };
-  }
-
   const adminSession = isAdminSession(env, req);
 
   // Budget (continuation hops of an admin read-proxy turn already reserved on hop 0).
@@ -957,8 +945,8 @@ async function runGenerationPipeline(
   }
 
   if (askPrompt === undefined && !adminSession) {
-    await safeRecordBotTurn(env, req, runtime.channelAllowed, finalReply);
-    if (runtime.channelAllowed && isPublicTurn(req)) {
+    await safeRecordBotTurn(env, req, finalReply);
+    if (isPublicTurn(req)) {
       const fold = foldConversationSummary(env, req, contextDecision, cutoff, Date.now());
       if (ctx?.waitUntil === undefined) await fold;
       else ctx.waitUntil(fold);

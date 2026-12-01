@@ -10,7 +10,7 @@ export type ReasoningEffort = "low" | "high" | "max";
 
 export interface ModelConfig {
   id: string;
-  /** Backend provider. Defaults to `"openrouter"` when omitted (preserves MODEL_CONFIG compatibility). */
+  /** Backend provider. Defaults to `"openrouter"` when omitted. */
   provider?: ModelProvider;
   /** OpenRouter provider routing preference (unused on Charm Hyper). */
   providers?: string[];
@@ -70,7 +70,7 @@ export const ADMIN_GENERATION_LIMITS = {
 /**
  * Verified per-provider model output token ceilings (from Charm Hyper
  * `/v1/models` and OpenRouter `/api/v1/models`). Used to clamp requested
- * `maxOutputTokens` so fallback or `MODEL_CONFIG`-overridden models with a
+ * `maxOutputTokens` so fallback models with a
  * lower hard ceiling (e.g. Charm Hyper `deepseek-v4.1-flash-1017` at 262,144
  * on an admin turn requesting 327,680) never receive a 400 Bad Request.
  */
@@ -120,9 +120,6 @@ export function resolveMaxOutputTokens(
 export interface AiEnv {
   HYPER_API_KEY?: string;
   OPENROUTER_API_KEY?: string;
-  /** JSON string of a partial Record<ModelRole, ModelConfig[]>. Overrides
-   * the listed roles' chains; unset by default, so default chains apply. */
-  MODEL_CONFIG?: string;
 }
 
 function hasKey(value: string | undefined): boolean {
@@ -168,30 +165,18 @@ function defaultChainsForEnv(env: AiEnv): Record<ModelRole, ModelConfig[]> {
   };
 }
 
-/** Type guard: is the parsed JSON a partial model-chain override? */
-function isChainsOverride(value: unknown): value is Partial<Record<ModelRole, ModelConfig[]>> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
+let chainOverride: Partial<Record<ModelRole, ModelConfig[]>> | undefined;
 
-/** Parse MODEL_CONFIG env var, fall back to active default chains. */
-function loadChains(env: AiEnv): Record<ModelRole, ModelConfig[]> {
-  const defaults = defaultChainsForEnv(env);
-  if (!env.MODEL_CONFIG) return defaults;
-  try {
-    const parsed: unknown = JSON.parse(env.MODEL_CONFIG);
-    if (isChainsOverride(parsed)) {
-      return { ...defaults, ...parsed };
-    }
-    return defaults;
-  } catch {
-    console.log(JSON.stringify({ event: "model_config_parse_error" }));
-    return defaults;
-  }
+/** Test seam: pin the chains of the listed roles process-wide; `undefined` restores the defaults. */
+export function setModelChainsForTest(
+  chains: Partial<Record<ModelRole, ModelConfig[]>> | undefined,
+) {
+  chainOverride = chains;
 }
 
 /** Get the model chain for a role (from env or defaults). */
 export function getModelChain(env: AiEnv, role: ModelRole): ModelConfig[] {
-  return loadChains(env)[role] ?? [];
+  return chainOverride?.[role] ?? defaultChainsForEnv(env)[role] ?? [];
 }
 
 /** Create a LanguageModel from a config via Charm Hyper or OpenRouter. */

@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
 import worker from "../src/index";
-import { getRuntimeConfig } from "../src/db";
 import {
   addPendingCard,
   clearPendingCards,
@@ -87,19 +86,6 @@ async function call(
     env,
     {} as ExecutionContext,
   );
-}
-
-/** A guild's switch and channel allowlist, as an operator would have set them. */
-async function configureGuild(
-  db: D1Database,
-  config: { enabled?: boolean; allow?: string[] | null },
-) {
-  await db
-    .prepare(
-      "INSERT INTO guild_config (guild_id, enabled, allow_channels_json) VALUES ('g1', ?1, ?2)",
-    )
-    .bind(config.enabled === false ? 0 : 1, JSON.stringify(config.allow ?? []))
-    .run();
 }
 
 describe("migration 0010", () => {
@@ -614,111 +600,6 @@ describe("POST /internal/v1/threads/state", () => {
   });
 });
 
-describe("POST /internal/v1/threads/allowed", () => {
-  const auth = { Authorization: `Bearer ${TOKEN}` };
-  const channel = { guildId: "g1", channelId: "c1" };
-
-  async function allowed(
-    env: Env,
-    body: unknown = channel,
-    headers: Record<string, string> = auth,
-  ) {
-    const response = await call(env, "/threads/allowed", body, headers);
-    return { status: response.status, body: (await response.json()) as Record<string, unknown> };
-  }
-
-  it("rejects requests without a bearer token", async () => {
-    expect((await call(makeEnv(), "/threads/allowed", channel, {})).status).toBe(401);
-    expect(
-      (await call(makeEnv(), "/threads/allowed", channel, { Authorization: "Bearer nope" })).status,
-    ).toBe(401);
-  });
-
-  it.each([
-    ["a body that is not an object", "nope"],
-    ["a missing guild", { channelId: "c1" }],
-    ["a missing channel", { guildId: "g1" }],
-    ["an empty channel id", { guildId: "g1", channelId: "" }],
-    ["the DM scope, which starts no threads", { guildId: "dm", channelId: "42" }],
-  ])("answers 400 for %s", async (_case, body) => {
-    const response = await allowed(makeEnv(), body);
-
-    expect(response).toEqual({ status: 400, body: { status: "error", code: "invalid_body" } });
-  });
-
-  it("allows a channel of a guild nobody configured", async () => {
-    expect(await allowed(makeEnv())).toEqual({
-      status: 200,
-      body: { status: "ok", allowed: true },
-    });
-  });
-
-  it("refuses every channel of a disabled guild", async () => {
-    const env = makeEnv();
-    await configureGuild(env.DB, { enabled: false });
-
-    expect((await allowed(env, { guildId: "g1", channelId: "c1" })).body).toEqual({
-      status: "ok",
-      allowed: false,
-    });
-    expect((await allowed(env, { guildId: "g1", channelId: "c2" })).body).toEqual({
-      status: "ok",
-      allowed: false,
-    });
-  });
-
-  it("allows a listed channel of an allowlisted guild, and refuses the others", async () => {
-    const env = makeEnv();
-    await configureGuild(env.DB, { allow: ["c1"] });
-
-    expect((await allowed(env, { guildId: "g1", channelId: "c1" })).body).toEqual({
-      status: "ok",
-      allowed: true,
-    });
-    expect((await allowed(env, { guildId: "g1", channelId: "c2" })).body).toEqual({
-      status: "ok",
-      allowed: false,
-    });
-  });
-
-  it("reads a guild whose allowlist does not parse as allowing nothing", async () => {
-    const env = makeEnv();
-    await env.DB.prepare(
-      "INSERT INTO guild_config (guild_id, allow_channels_json) VALUES ('g1', 'not json')",
-    ).run();
-
-    expect((await allowed(env, { guildId: "g1", channelId: "c1" })).body).toEqual({
-      status: "ok",
-      allowed: false,
-    });
-  });
-
-  it("answers exactly what the generation gate would", async () => {
-    const env = makeEnv();
-    await configureGuild(env.DB, { allow: ["c1"] });
-
-    for (const channelId of ["c1", "c2"]) {
-      const gate = await getRuntimeConfig(env.DB, "g1", channelId);
-      expect((await allowed(env, { guildId: "g1", channelId })).body).toEqual({
-        status: "ok",
-        allowed: gate.enabled && gate.channelAllowed,
-      });
-    }
-  });
-
-  it("only reads: it stores no session and changes no configuration", async () => {
-    const env = makeEnv();
-    await configureGuild(env.DB, { allow: ["c1"] });
-
-    await allowed(env, { guildId: "g1", channelId: "c1" });
-    await allowed(env, { guildId: "g1", channelId: "c2" });
-
-    const { results } = await env.DB.prepare("SELECT * FROM guild_config").all();
-    expect(results).toHaveLength(1);
-    expect(await storedSession(env.DB)).toBeNull();
-  });
-});
-
 describe("container_last_turns", () => {
   it("stores the latest turn of a conversation with the time its prompt was sent, replacing the one before it", async () => {
     const db = createTestD1();
@@ -844,5 +725,14 @@ describe("thread session logging", () => {
     } finally {
       log.mockRestore();
     }
+  });
+});
+
+describe("migration 0014", () => {
+  it("drops the unused guild_config and bot_config tables", async () => {
+    const { results } = await createTestD1()
+      .prepare("SELECT name FROM sqlite_master WHERE name IN ('guild_config', 'bot_config')")
+      .all();
+    expect(results).toEqual([]);
   });
 });

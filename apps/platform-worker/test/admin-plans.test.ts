@@ -521,7 +521,6 @@ describe("admin generation isolation, read-proxy continuation & budget accountin
     const env = {
       ...makeEnv(db),
       HYPER_API_KEY: "test-hyper-key",
-      MODEL_CONFIG: undefined,
     } as Env;
     vi.mocked(generateText)
       .mockRejectedValueOnce(new Error("economy unavailable"))

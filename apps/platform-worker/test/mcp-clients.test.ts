@@ -3,7 +3,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { closeMcpClients, connectMcpServers } from "../src/tools/mcp-clients";
 
-const CONTEXT7 = "https://mcp.context7.com/mcp";
 const GITHUB = "https://api.githubcopilot.com/mcp/";
 const ARTIFICIAL_ANALYSIS = "https://mcp.artificialanalysis.ai/mcp";
 const CONNECT_DEADLINE_MS = 3_000;
@@ -32,12 +31,6 @@ describe("connectMcpServers", () => {
   it("exposes only allowlisted read-only tools, namespaced by server", async () => {
     const logs = captureLogs();
     stubMcpNetwork({
-      [CONTEXT7]: healthyServer([
-        "resolve-library-id",
-        "query-docs",
-        "get-library-docs",
-        "submit-docs",
-      ]),
       // get_issue is the deprecated name of issue_read and must not sneak back in.
       [GITHUB]: healthyServer([
         "get_me",
@@ -52,12 +45,9 @@ describe("connectMcpServers", () => {
       ]),
     });
 
-    const result = await connectMcpServers(ENV_WITH_GITHUB);
+    const result = await connectMcpServers(ENV_WITH_ALL_MCP);
 
     expect(Object.keys(result.tools)).toEqual([
-      "context7_resolve-library-id",
-      "context7_query-docs",
-      "context7_get-library-docs",
       "github_get_me",
       "github_get_file_contents",
       "github_issue_read",
@@ -66,12 +56,6 @@ describe("connectMcpServers", () => {
     ]);
     expect(logs.events()).toEqual(
       expect.arrayContaining([
-        expect.objectContaining({
-          event: "mcp_connected",
-          server: "context7",
-          exposedTools: 3,
-          filteredTools: 1,
-        }),
         expect.objectContaining({
           event: "mcp_connected",
           server: "github",
@@ -83,11 +67,10 @@ describe("connectMcpServers", () => {
   });
 
   it("connects every server at once instead of one after another", async () => {
-    // Each server answers only once all three handshakes are in flight, so a serial
+    // Each server answers only once both handshakes are in flight, so a serial
     // loop would run the first server into the connect deadline.
-    const allHandshakesStarted = barrier(3);
+    const allHandshakesStarted = barrier(2);
     stubMcpNetwork({
-      [CONTEXT7]: healthyServer(["resolve-library-id"], allHandshakesStarted),
       [GITHUB]: healthyServer(["get_me"], allHandshakesStarted),
       [ARTIFICIAL_ANALYSIS]: healthyServer(["aa_language_models_free"], allHandshakesStarted),
     });
@@ -95,7 +78,6 @@ describe("connectMcpServers", () => {
     const result = await connectMcpServers(ENV_WITH_ALL_MCP);
 
     expect(Object.keys(result.tools)).toEqual([
-      "context7_resolve-library-id",
       "github_get_me",
       "artificial-analysis_aa_language_models_free",
     ]);
@@ -104,7 +86,6 @@ describe("connectMcpServers", () => {
   it("connects Artificial Analysis with x-api-key and exposes only allowlisted free read-only tools", async () => {
     const logs = captureLogs();
     const network = stubMcpNetwork({
-      [CONTEXT7]: healthyServer(["resolve-library-id"]),
       [ARTIFICIAL_ANALYSIS]: healthyServer([
         "aa_language_models_free",
         "aa_media_rankings_free",
@@ -123,7 +104,6 @@ describe("connectMcpServers", () => {
     const result = await connectMcpServers({ ARTIFICIAL_ANALYSIS_API_KEY: "aa_test_key" } as Env);
 
     expect(Object.keys(result.tools)).toEqual([
-      "context7_resolve-library-id",
       "artificial-analysis_aa_language_models_free",
       "artificial-analysis_aa_media_rankings_free",
       "artificial-analysis_aa_api_context",
@@ -149,32 +129,32 @@ describe("connectMcpServers", () => {
 
   it("skips Artificial Analysis when ARTIFICIAL_ANALYSIS_API_KEY is unset", async () => {
     const network = stubMcpNetwork({
-      [CONTEXT7]: healthyServer(["resolve-library-id"]),
+      [GITHUB]: healthyServer(["get_me"]),
       [ARTIFICIAL_ANALYSIS]: healthyServer(["aa_language_models_free"]),
     });
 
-    const result = await connectMcpServers({} as Env);
+    const result = await connectMcpServers(ENV_WITH_GITHUB);
 
-    expect(Object.keys(result.tools)).toEqual(["context7_resolve-library-id"]);
+    expect(Object.keys(result.tools)).toEqual(["github_get_me"]);
     expect(network.requestsTo(ARTIFICIAL_ANALYSIS, "POST")).toHaveLength(0);
   });
 
   it("drops a server that fails and keeps the healthy one", async () => {
     const logs = captureLogs();
     stubMcpNetwork({
-      [CONTEXT7]: healthyServer(["resolve-library-id"]),
+      [ARTIFICIAL_ANALYSIS]: healthyServer(["aa_language_models_free"]),
       [GITHUB]: () => new Response("unauthorized", { status: 401 }),
     });
 
-    const result = await connectMcpServers(ENV_WITH_GITHUB);
+    const result = await connectMcpServers(ENV_WITH_ALL_MCP);
 
-    expect(Object.keys(result.tools)).toEqual(["context7_resolve-library-id"]);
+    expect(Object.keys(result.tools)).toEqual(["artificial-analysis_aa_language_models_free"]);
     expect(result.clients).toHaveLength(1);
     expect(logs.events()).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
           event: "mcp_connected",
-          server: "context7",
+          server: "artificial-analysis",
           exposedTools: 1,
           filteredTools: 0,
         }),
@@ -190,12 +170,12 @@ describe("connectMcpServers", () => {
       vi.spyOn(AbortSignal, "timeout").mockImplementation(abortOnFakeClock);
       const logs = captureLogs();
       const network = stubMcpNetwork({
-        [CONTEXT7]: healthyServer(["resolve-library-id"]),
+        [ARTIFICIAL_ANALYSIS]: healthyServer(["aa_language_models_free"]),
         [GITHUB]: hangingOn(method, ["get_me"]),
       });
 
       let settled = false;
-      const pending = connectMcpServers(ENV_WITH_GITHUB).then((result) => {
+      const pending = connectMcpServers(ENV_WITH_ALL_MCP).then((result) => {
         settled = true;
         return result;
       });
@@ -207,14 +187,14 @@ describe("connectMcpServers", () => {
       expect(settled).toBe(true);
       const result = await pending;
 
-      expect(Object.keys(result.tools)).toEqual(["context7_resolve-library-id"]);
+      expect(Object.keys(result.tools)).toEqual(["artificial-analysis_aa_language_models_free"]);
       expect(result.clients).toHaveLength(1);
       expect(network.rpcRequestsTo(GITHUB, method)[0]?.signal?.aborted).toBe(true);
       expect(logs.events()).toEqual(
         expect.arrayContaining([
           expect.objectContaining({
             event: "mcp_connected",
-            server: "context7",
+            server: "artificial-analysis",
             exposedTools: 1,
             filteredTools: 0,
           }),
@@ -233,7 +213,7 @@ describe("connectMcpServers", () => {
     async (method) => {
       const logs = captureLogs();
       const network = stubMcpNetwork({
-        [CONTEXT7]: healthyServer(["resolve-library-id"]),
+        [ARTIFICIAL_ANALYSIS]: healthyServer(["aa_language_models_free"]),
         [GITHUB]: hangingOn(method, ["get_me"]),
       });
       const deleteStatuses: number[] = [];
@@ -246,7 +226,7 @@ describe("connectMcpServers", () => {
         return new Response(null, { status });
       });
 
-      await connectPastDeadline(() => connectMcpServers(ENV_WITH_GITHUB));
+      await connectPastDeadline(() => connectMcpServers(ENV_WITH_ALL_MCP));
 
       const sessionDeletes = network.requestsTo(GITHUB, "DELETE");
       expect(sessionDeletes).toHaveLength(1);
@@ -279,16 +259,16 @@ describe("connectMcpServers", () => {
   it("sends a single session DELETE when the handshake fails after the server opened one", async () => {
     const github = healthyServer(["get_me"]);
     const network = stubMcpNetwork({
-      [CONTEXT7]: healthyServer(["resolve-library-id"]),
+      [ARTIFICIAL_ANALYSIS]: healthyServer(["aa_language_models_free"]),
       [GITHUB]: (message) =>
         message.method === "notifications/initialized"
           ? new Response("server error", { status: 500 })
           : github(message),
     });
 
-    const result = await connectMcpServers(ENV_WITH_GITHUB);
+    const result = await connectMcpServers(ENV_WITH_ALL_MCP);
 
-    expect(Object.keys(result.tools)).toEqual(["context7_resolve-library-id"]);
+    expect(Object.keys(result.tools)).toEqual(["artificial-analysis_aa_language_models_free"]);
     expect(network.requestsTo(GITHUB, "DELETE")).toHaveLength(1);
   });
 
@@ -297,7 +277,7 @@ describe("connectMcpServers", () => {
     async (method) => {
       const waitUntil = vi.fn<(promise: Promise<unknown>) => void>();
       const network = stubMcpNetwork({
-        [CONTEXT7]: healthyServer(["resolve-library-id"]),
+        [ARTIFICIAL_ANALYSIS]: healthyServer(["aa_language_models_free"]),
         [GITHUB]: hangingOn(method, ["get_me"]),
       });
       const serverAnswersDelete = Promise.withResolvers<void>();
@@ -306,7 +286,7 @@ describe("connectMcpServers", () => {
         return new Response(null, { status: 200 });
       });
 
-      await connectPastDeadline(() => connectMcpServers(ENV_WITH_GITHUB, { waitUntil }));
+      await connectPastDeadline(() => connectMcpServers(ENV_WITH_ALL_MCP, { waitUntil }));
 
       expect(waitUntil).toHaveBeenCalledTimes(1);
       const cleanup = waitUntil.mock.calls[0]?.[0];
@@ -334,10 +314,10 @@ describe("closeMcpClients", () => {
     let deletesInFlight = 0;
     let peakDeletesInFlight = 0;
     const network = stubMcpNetwork({
-      [CONTEXT7]: healthyServer(["resolve-library-id"]),
+      [ARTIFICIAL_ANALYSIS]: healthyServer(["aa_language_models_free"]),
       [GITHUB]: healthyServer(["get_me"]),
     });
-    for (const url of [CONTEXT7, GITHUB]) {
+    for (const url of [ARTIFICIAL_ANALYSIS, GITHUB]) {
       network.respondTo(url, "DELETE", async (init) => {
         deletesInFlight += 1;
         peakDeletesInFlight = Math.max(peakDeletesInFlight, deletesInFlight);
@@ -349,7 +329,7 @@ describe("closeMcpClients", () => {
         }
       });
     }
-    const { clients } = await connectMcpServers(ENV_WITH_GITHUB);
+    const { clients } = await connectMcpServers(ENV_WITH_ALL_MCP);
     const failingClose = vi.fn().mockRejectedValue(new Error("close failed"));
     const failingClient = { close: failingClose } as unknown as MCPClient;
 
@@ -357,15 +337,19 @@ describe("closeMcpClients", () => {
 
     expect(failingClose).toHaveBeenCalledTimes(1);
     expect(peakDeletesInFlight).toBe(2);
-    expect(network.urlsRequested("DELETE").toSorted()).toEqual([GITHUB, CONTEXT7]);
+    expect(network.urlsRequested("DELETE").toSorted()).toEqual([GITHUB, ARTIFICIAL_ANALYSIS]);
   });
 
   it("gives up on a session DELETE the server never answers", async () => {
     vi.useFakeTimers();
     vi.spyOn(AbortSignal, "timeout").mockImplementation(abortOnFakeClock);
-    const network = stubMcpNetwork({ [CONTEXT7]: healthyServer(["resolve-library-id"]) });
-    const { clients } = await connectMcpServers({} as Env);
-    network.respondTo(CONTEXT7, "DELETE", (init) => hangUntilAborted(init?.signal));
+    const network = stubMcpNetwork({
+      [ARTIFICIAL_ANALYSIS]: healthyServer(["aa_language_models_free"]),
+    });
+    const { clients } = await connectMcpServers({
+      ARTIFICIAL_ANALYSIS_API_KEY: "aa_test_key",
+    } as Env);
+    network.respondTo(ARTIFICIAL_ANALYSIS, "DELETE", (init) => hangUntilAborted(init?.signal));
 
     let closed = false;
     void closeMcpClients(clients).then(() => {
@@ -377,7 +361,7 @@ describe("closeMcpClients", () => {
     await vi.advanceTimersByTimeAsync(1);
     expect(closed).toBe(true);
 
-    expect(network.requestsTo(CONTEXT7, "DELETE")[0]?.signal?.aborted).toBe(true);
+    expect(network.requestsTo(ARTIFICIAL_ANALYSIS, "DELETE")[0]?.signal?.aborted).toBe(true);
   });
 });
 

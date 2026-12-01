@@ -3,7 +3,12 @@ import { APICallError, generateText } from "ai";
 import { MockLanguageModelV3 } from "ai/test";
 import type * as Ai from "ai";
 import type * as AiPackage from "@xenoblade/ai";
-import { createModel, GENERATION_LIMITS, type ModelConfig } from "@xenoblade/ai";
+import {
+  createModel,
+  GENERATION_LIMITS,
+  setModelChainsForTest,
+  type ModelConfig,
+} from "@xenoblade/ai";
 import type {
   GenerationRequest,
   GenerationResult,
@@ -35,7 +40,6 @@ vi.mock("@xenoblade/ai", async (importOriginal) => {
 vi.mock("../src/tools/mcp-clients", () => ({
   connectMcpServers: async () => ({
     tools: {
-      context7_resolve_library_id: {},
       github_search: {},
       "artificial-analysis_aa_language_models_free": {},
     },
@@ -50,7 +54,6 @@ const CALLED_TOOLS = [
   "read_url",
   "vision_describe",
   "memory_list",
-  "context7_resolve_library_id",
   "github_search",
   "artificial-analysis_aa_language_models_free",
 ];
@@ -83,12 +86,12 @@ function sentMessages(): Ai.ModelMessage[] {
 }
 
 function makeEnv(generation: ModelConfig[], db = createTestD1()): Env {
+  setModelChainsForTest({ generation });
   return {
     DB: db,
     INTERNAL_API_TOKEN: "test-internal-token",
     OPENROUTER_API_KEY: "test-key",
     ARTIFICIAL_ANALYSIS_API_KEY: "test-key",
-    MODEL_CONFIG: JSON.stringify({ generation }),
   } as Env;
 }
 
@@ -105,13 +108,6 @@ function recordingDb(): { db: D1Database; queries: string[] } {
   };
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test double wrapping the SQLite facade
   return { db: db as unknown as D1Database, queries };
-}
-
-async function allowChannels(db: D1Database, channels: string[]): Promise<void> {
-  await db
-    .prepare("INSERT INTO guild_config (guild_id, allow_channels_json) VALUES ('g1', ?1)")
-    .bind(JSON.stringify(channels))
-    .run();
 }
 
 function request(overrides: Partial<GenerationRequest> = {}): GenerationRequest {
@@ -138,6 +134,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  setModelChainsForTest(undefined);
   vi.restoreAllMocks();
 });
 
@@ -228,37 +225,12 @@ describe("generate tool audit", () => {
       { tool_name: "read_url", server: "builtin" },
       { tool_name: "vision_describe", server: "builtin" },
       { tool_name: "memory_list", server: "builtin" },
-      { tool_name: "context7_resolve_library_id", server: "context7" },
       { tool_name: "github_search", server: "github" },
       {
         tool_name: "artificial-analysis_aa_language_models_free",
         server: "artificial-analysis",
       },
     ]);
-  });
-});
-
-describe("generate channel allowlist", () => {
-  it("answers a thread whose parent channel is allowlisted", async () => {
-    const env = makeEnv([{ id: "test/primary" }]);
-    await allowChannels(env.DB, ["parent"]);
-    stubModel();
-
-    const result = await generate(env, request({ channelId: "thread", parentChannelId: "parent" }));
-
-    expect(result.status).toBe("completed");
-    expect(generateText).toHaveBeenCalledTimes(1);
-  });
-
-  it("rejects a thread whose parent channel is not allowlisted", async () => {
-    const env = makeEnv([{ id: "test/primary" }]);
-    await allowChannels(env.DB, ["other"]);
-    stubModel();
-
-    const result = await generate(env, request({ channelId: "thread", parentChannelId: "parent" }));
-
-    expect(result).toMatchObject({ status: "rejected", code: "disabled" });
-    expect(generateText).not.toHaveBeenCalled();
   });
 });
 

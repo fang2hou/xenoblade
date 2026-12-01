@@ -89,8 +89,7 @@ export interface GenerationRequest {
   scopeId: string;
   channelId: string;
   /**
-   * Parent channel id when `channelId` is a thread, else null. The channel
-   * allowlist admits a thread whose parent channel is listed.
+   * Parent channel id when `channelId` is a thread, else null.
    */
   parentChannelId?: string | null;
   /**
@@ -254,7 +253,7 @@ export type GenerationResult =
   | {
       status: "rejected";
       requestId: string;
-      code: "duplicate" | "disabled" | "budget_exceeded";
+      code: "duplicate" | "budget_exceeded";
     }
   | {
       status: "error";
@@ -347,21 +346,6 @@ export type ThreadSessionRequest =
 export type ThreadSessionResponse =
   | { status: "ok"; session: ThreadSession | null }
   | { status: "error"; code: "invalid_body" | "thread_state_failed" };
-
-/**
- * Whether the Worker would answer in a channel at all — the guild's switch
- * and its channel allowlist, exactly as the generation gate reads them. The
- * Runtime asks before it starts a thread there, so a disabled guild or a
- * channel off the allowlist never gets an empty thread of its own.
- */
-export interface ChannelAllowedRequest {
-  guildId: string;
-  channelId: string;
-}
-
-export type ChannelAllowedResponse =
-  | { status: "ok"; allowed: boolean }
-  | { status: "error"; code: "invalid_body" };
 
 /** One recent thread message handed to the Layer 2 relevance gate. */
 export interface ThreadGateMessage {
@@ -668,8 +652,6 @@ export type MessageIngestResponse =
       status: "ok";
       upserted: number;
       deleted: number;
-      /** Upserts left unstored: their channel is not allowed, or the guild is disabled. */
-      skipped: number;
       /** Upserts left unstored: malformed, textless, already expired, or an id another guild owns. */
       rejected: number;
       /** Expired messages removed from the index by this request. */

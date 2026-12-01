@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type * as Ai from "ai";
 import { generateText } from "ai";
+import { setModelChainsForTest } from "@xenoblade/ai";
 import type { GenerationRequest, HistoryMessage } from "@xenoblade/contracts";
 
 import type { ContextDecision } from "../src/context";
@@ -86,16 +87,13 @@ function modelSays(text: string) {
   } as unknown as Ai.GenerateTextResult<Ai.ToolSet, never, never>);
 }
 
-const env = (db: D1Database) =>
-  ({
-    DB: db,
-    INTERNAL_API_TOKEN: "t",
-    OPENROUTER_API_KEY: "k",
-    MODEL_CONFIG: JSON.stringify({
-      generation: [{ id: "test/primary" }],
-      summarization: [{ id: "test/sum" }],
-    }),
-  }) as Env;
+const env = (db: D1Database) => {
+  setModelChainsForTest({
+    generation: [{ id: "test/primary" }],
+    summarization: [{ id: "test/sum" }],
+  });
+  return { DB: db, INTERNAL_API_TOKEN: "t", OPENROUTER_API_KEY: "k" } as Env;
+};
 
 const rows = async (db: D1Database) =>
   (await db.prepare("SELECT COUNT(*) AS n FROM conversation_summaries").first<{ n: number }>())

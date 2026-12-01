@@ -226,7 +226,7 @@ describe("assembleContext", () => {
     expect(ids(decision)).toEqual(["t1", "m1"]);
   });
 
-  it("leaves a DM to the earlier window", async () => {
+  it("keeps only the user's and the bot's messages in a DM", async () => {
     const decision = await assembleContext(
       createTestD1(),
       request({

@@ -4,7 +4,7 @@ import type {
   MessageIngestResponse,
 } from "@xenoblade/contracts";
 
-import { DM_SCOPE, getRuntimeConfig } from "./db";
+import { DM_SCOPE } from "./db";
 import { isRecord } from "./guards";
 
 // ── Limits ────────────────────────────────────────────────────────────────
@@ -44,14 +44,9 @@ const AUTHOR_FILTER_CANDIDATES = 200;
 
 // ── Types ─────────────────────────────────────────────────────────────────
 
-/** Channel ids whose stored history may be read; null when the guild allows every channel. */
-type AllowedChannels = readonly string[] | null;
-
 /** The scope every read is bound to. */
 interface ReadScope {
   guildId: string;
-  /** The guild's channel allowlist; null when every channel is allowed. */
-  allowedChannels: AllowedChannels;
   /**
    * The channels that are public right now, as the Runtime sees them. When
    * set, only messages of these channels are read, however they got into the
@@ -221,7 +216,7 @@ export interface BotTurn {
 /**
  * Store a completed reply in the index (ADR-017): whole, under a synthetic id
  * per prompt, linked to its prompt. The caller has already applied every gate
- * a stored message passes — guild enabled, channel allowed and public, never a
+ * a stored message passes — channel public, never a
  * DM or an admin session. Idempotent per prompt; false when nothing is stored.
  */
 export async function recordBotTurn(db: D1Database, turn: BotTurn): Promise<boolean> {
@@ -481,9 +476,8 @@ function changes(result: D1Result | undefined): number {
 /**
  * Index a batch of guild message changes (`POST /internal/v1/messages/ingest`).
  *
- * Only messages of channels the guild allows the bot in are stored, under the
- * guild's `enabled` switch; the rest are counted as skipped. Every write is
- * keyed by the guild, so a request can only ever touch that guild's rows.
+ * Every write is keyed by the guild, so a request can only ever touch that
+ * guild's rows.
  * Deletes are always carried out, and last, so a deleted message leaves the
  * index even when the same request also upserts it. Each batch is atomic and
  * every write is idempotent, so a request that fails halfway can simply be
@@ -501,27 +495,7 @@ export async function handleMessageIngest(
   const { guildId, upserts, deletes, rejected, botReplies } = request;
 
   try {
-    // One config read per distinct channel decides whether its messages are
-    // stored. The parent is part of the key: it is what admits a thread.
-    const accepted = new Map<string, boolean>();
-    const channelIds = new Set<string>();
-    const stored: IndexedMessageUpsert[] = [];
-    for (const upsert of upserts) {
-      channelIds.add(upsert.channelId);
-      const key = `${upsert.channelId}\u0000${upsert.parentChannelId ?? ""}`;
-      let allowed = accepted.get(key);
-      if (allowed === undefined) {
-        const config = await getRuntimeConfig(
-          db,
-          guildId,
-          upsert.channelId,
-          upsert.parentChannelId,
-        );
-        allowed = config.enabled && config.channelAllowed;
-        accepted.set(key, allowed);
-      }
-      if (allowed) stored.push(upsert);
-    }
+    const channelIds = new Set(upserts.map((upsert) => upsert.channelId));
 
     if (botReplies.length > 0) {
       await db.batch(botReplies.flatMap((link) => linkBotReplyStatements(db, guildId, link)));
@@ -530,9 +504,9 @@ export async function handleMessageIngest(
     const echoes = await postedAsBotTurn(
       db,
       guildId,
-      stored.filter((upsert) => upsert.isBot).map((upsert) => upsert.messageId),
+      upserts.filter((upsert) => upsert.isBot).map((upsert) => upsert.messageId),
     );
-    const indexed = echoes.size === 0 ? stored : stored.filter((u) => !echoes.has(u.messageId));
+    const indexed = echoes.size === 0 ? upserts : upserts.filter((u) => !echoes.has(u.messageId));
 
     let upserted = 0;
     for (const batch of chunks(indexed, UPSERTS_PER_BATCH)) {
@@ -562,7 +536,6 @@ export async function handleMessageIngest(
         channelIds: [...channelIds],
         upserted,
         deleted: deletes.size,
-        skipped: upserts.length - stored.length,
         rejected: rejected + indexed.length - upserted,
         pruned,
         durationMs: Date.now() - startedAt,
@@ -572,7 +545,6 @@ export async function handleMessageIngest(
       status: "ok",
       upserted,
       deleted: deletes.size,
-      skipped: upserts.length - stored.length,
       rejected: rejected + indexed.length - upserted,
       pruned,
     };
@@ -632,12 +604,12 @@ class Binds {
 
 /** True when the scope itself admits no channel at all. */
 function readsNothing(scope: ReadScope): boolean {
-  return scope.allowedChannels?.length === 0 || scope.publicChannelIds?.length === 0;
+  return scope.publicChannelIds?.length === 0;
 }
 
 /**
  * The `WHERE` terms every read shares, beyond the message's own: its guild,
- * the 90-day window, the channel allowlist, the channels that are public
+ * the 90-day window, the channels that are public
  * now, and the triggering user's truncation of the current container.
  */
 function scopeTerms(bind: Binds, scope: ReadScope): string[] {
@@ -645,8 +617,6 @@ function scopeTerms(bind: Binds, scope: ReadScope): string[] {
     `gm.guild_id = ${bind.add(scope.guildId)}`,
     `gm.created_at >= ${bind.add(scope.now - HISTORY_RETENTION_MS)}`,
   ];
-  const allowlist = allowlistTerm(bind, scope.allowedChannels, "gm.");
-  if (allowlist !== null) terms.push(allowlist);
   if (scope.publicChannelIds !== undefined) {
     terms.push(
       `gm.channel_id IN (SELECT value FROM json_each(${bind.add(JSON.stringify(scope.publicChannelIds))}))`,
@@ -670,16 +640,6 @@ function cutoffChannels(scope: ReadScope): string[] {
 }
 
 /**
- * `WHERE` term admitting only allowlisted channels — a thread through its
- * listed parent. Null without an allowlist, when every channel is allowed.
- */
-function allowlistTerm(bind: Binds, allowedChannels: AllowedChannels, prefix = ""): string | null {
-  if (allowedChannels === null) return null;
-  const json = bind.add(JSON.stringify(allowedChannels));
-  return `(${prefix}channel_id IN (SELECT value FROM json_each(${json})) OR ${prefix}parent_channel_id IN (SELECT value FROM json_each(${json})))`;
-}
-
-/**
  * Can SQLite's LIKE match this name filter exactly? LIKE folds case for ASCII
  * only; a filter holding a cased character beyond ASCII (Cyrillic, Greek,
  * accented Latin) would miss Дима when written дима.
@@ -694,7 +654,7 @@ function isLikeExact(filter: string): boolean {
 /**
  * The newest messages of one channel, oldest first.
  *
- * Scoped to the guild, the 90-day window, the channel allowlist, the channels
+ * Scoped to the guild, the 90-day window, the channels
  * that are public now, and the triggering user's truncation of this channel,
  * if it is the one the generation runs in. With `beforeMessageId`, only
  * messages older than that one — the next page back.
@@ -729,7 +689,7 @@ export async function getRecentIndexedMessages(
  * Search a guild's history: messages matching every word of `query`, best
  * match first and, among equals, newest first.
  *
- * Scoped like every read — guild, 90-day window, allowlist, the channels
+ * Scoped like every read — guild, 90-day window, the channels
  * that are public now, the triggering user's truncation of the current
  * container — and narrower with a channel, an author name, and a time range.
  */
@@ -783,7 +743,7 @@ export async function searchIndexedMessages(
 
 /**
  * One stored message by its Discord id, under every scope check a read
- * carries — guild, 90-day window, allowlist, public channels, and the
+ * carries — guild, 90-day window, public channels, and the
  * triggering user's truncation. Null when it is not there or not readable.
  */
 export async function getIndexedMessageById(
@@ -882,7 +842,7 @@ export async function userHasBotTurns(
  * as the anchor.
  *
  * The anchor must belong to the guild, be recent enough, and sit in an
- * allowed, public channel — and, in the channel the generation runs in, be
+ * public channel — and, in the channel the generation runs in, be
  * newer than the triggering user's truncation — otherwise nothing is
  * returned, without saying which.
  */
