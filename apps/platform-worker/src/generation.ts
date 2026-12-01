@@ -43,7 +43,8 @@ import {
   reserveGeneration,
   type InteractionRecord,
 } from "./db";
-import { assembleContext, buildContext, resolveCutoff } from "./context";
+import { assembleContext, buildContext, resolveCutoff, type ContextDecision } from "./context";
+import { formatRecallBlock, recallForTurn } from "./recall";
 import { contextAssemblyEnabled } from "./context-policy";
 import { extractGuildMemoryProposals } from "./memory";
 import { extractSources } from "./sources";
@@ -125,6 +126,32 @@ async function safeRecordBotTurn(
       }),
     );
   }
+}
+
+/**
+ * Older messages recalled for this turn (ADR-017), as a reference block: empty
+ * when no trigger fired or nothing relevant was found. Logs counts and ids
+ * only — never message text or the words searched for.
+ */
+async function recallBlockFor(
+  env: Env,
+  req: GenerationRequest,
+  window: ContextDecision,
+  cutoff: number,
+  now: number,
+): Promise<string> {
+  const recall = await recallForTurn(env.DB, req, window, cutoff, now);
+  if (recall === null) return "";
+  console.log(
+    JSON.stringify({
+      event: "context_recall",
+      messageId: req.messageId,
+      triggers: recall.triggers,
+      candidates: recall.candidates,
+      injected: recall.messages.length,
+    }),
+  );
+  return formatRecallBlock(recall.messages);
 }
 
 async function safeFinish(db: D1Database, reservationId: number): Promise<void> {
@@ -412,9 +439,12 @@ async function runGenerationPipeline(
 
   // Context + prompt
   const cutoff = await resolveCutoff(env.DB, req);
-  const contextDecision = contextAssemblyEnabled(env.CONTEXT_ASSEMBLY, req.scopeId)
+  const assembly = contextAssemblyEnabled(env.CONTEXT_ASSEMBLY, req.scopeId);
+  const contextDecision = assembly
     ? await assembleContext(env.DB, req, cutoff)
     : buildContext(req, cutoff);
+  const recallBlock =
+    assembly && !adminSession ? await recallBlockFor(env, req, contextDecision, cutoff, now) : "";
 
   let persona: string | undefined;
   try {
@@ -444,6 +474,7 @@ async function runGenerationPipeline(
   // any Runtime-proxied live Discord read results on admin continuation hops.
   const sourcesBlock =
     formatSourcesBlock(await getRecentSources(env.DB, { containerId: req.containerId, now })) +
+    recallBlock +
     (adminSession ? formatAdminReadResultsBlock(req.adminReadResults ?? []) : "");
 
   // Tools — ALL models get ALL tools (MCP + first-party + vision); the soul,
