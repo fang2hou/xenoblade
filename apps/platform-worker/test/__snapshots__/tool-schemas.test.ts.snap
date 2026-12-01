@@ -1,5 +1,531 @@
 // Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
 
+exports[`admin tool schemas > match the recorded schemas and descriptions the model sees 1`] = `
+{
+  "admin_plan_batch": {
+    "description": "Propose multiple Discord administration operations in a single tool call (up to 30 total per approval plan). Use this whenever updating multiple roles, channels, or permission overwrites to minimize tool steps. Each entry specifies \`tool\` ('channel' | 'role' | 'member' | 'message_thread' | 'guild' | 'rest') and \`params\` matching the corresponding \`admin_plan_*\` tool. Nothing executes until the owner clicks Approve.",
+    "schema": {
+      "additionalProperties": false,
+      "properties": {
+        "operations": {
+          "description": "Ordered list of administration operations to plan in one batch.",
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "params": {
+                "description": "Arguments matching the chosen \`admin_plan_<tool>\` schema.",
+                "type": "object",
+              },
+              "tool": {
+                "description": "Which structured planner (or 'rest') validates and builds \`params\`.",
+                "enum": [
+                  "channel",
+                  "role",
+                  "member",
+                  "message_thread",
+                  "guild",
+                  "rest",
+                ],
+                "type": "string",
+              },
+            },
+            "required": [
+              "tool",
+              "params",
+            ],
+            "type": "object",
+          },
+          "maxItems": 30,
+          "minItems": 1,
+          "type": "array",
+        },
+      },
+      "required": [
+        "operations",
+      ],
+      "type": "object",
+    },
+  },
+  "admin_plan_channel": {
+    "description": "Propose a Discord channel or category administration change (create, update, delete, set_permission_overwrite, delete_permission_overwrite). For op='update', pass \`permission_overwrites\` to replace ALL overwrites on the channel in a single PATCH /channels/:id call. Uses human-readable Discord permission names (e.g. 'ViewChannel', 'SendMessages', 'ManageMessages'). Nothing executes until the owner clicks Approve.",
+    "schema": {
+      "additionalProperties": false,
+      "properties": {
+        "allow_permissions": {
+          "description": "Permission names to ALLOW in the overwrite.",
+          "items": {
+            "type": "string",
+          },
+          "type": "array",
+        },
+        "audit_reason": {
+          "description": "Short audit log reason.",
+          "type": "string",
+        },
+        "bitrate": {
+          "description": "Voice channel bitrate in bits (8000–384000).",
+          "type": "number",
+        },
+        "channel_id": {
+          "description": "Target channel ID (required for all ops except create).",
+          "type": "string",
+        },
+        "channel_type": {
+          "description": "Discord channel type for create: 0=GuildText, 2=GuildVoice, 4=GuildCategory, 5=GuildAnnouncement, 13=GuildStageVoice, 15=GuildForum.",
+          "type": "number",
+        },
+        "deny_permissions": {
+          "description": "Permission names to DENY in the overwrite.",
+          "items": {
+            "type": "string",
+          },
+          "type": "array",
+        },
+        "name": {
+          "description": "Channel name (required for create; optional for update).",
+          "type": "string",
+        },
+        "nsfw": {
+          "type": "boolean",
+        },
+        "op": {
+          "enum": [
+            "create",
+            "update",
+            "delete",
+            "set_permission_overwrite",
+            "delete_permission_overwrite",
+          ],
+          "type": "string",
+        },
+        "parent_id": {
+          "description": "Category ID to place the channel under, or null to uncategorize.",
+          "type": [
+            "string",
+            "null",
+          ],
+        },
+        "permission_overwrites": {
+          "description": "Full replacement list of permission overwrites for op='update' or op='create' (single PATCH/POST). Replaces all existing overwrites on the channel when passed to op='update'.",
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "allow_permissions": {
+                "description": "Permission names to ALLOW.",
+                "items": {
+                  "type": "string",
+                },
+                "type": "array",
+              },
+              "deny_permissions": {
+                "description": "Permission names to DENY.",
+                "items": {
+                  "type": "string",
+                },
+                "type": "array",
+              },
+              "target_id": {
+                "description": "Role or member snowflake ID.",
+                "type": "string",
+              },
+              "target_type": {
+                "description": "Whether target_id is a 'role' (0) or 'member' (1).",
+                "enum": [
+                  "role",
+                  "member",
+                ],
+                "type": "string",
+              },
+            },
+            "required": [
+              "target_id",
+              "target_type",
+            ],
+            "type": "object",
+          },
+          "type": "array",
+        },
+        "position": {
+          "description": "Sorting position.",
+          "type": "number",
+        },
+        "rate_limit_per_user": {
+          "description": "Slowmode delay in seconds (0–21600).",
+          "type": "number",
+        },
+        "rtc_region": {
+          "description": "Voice RTC region override or null for auto.",
+          "type": [
+            "string",
+            "null",
+          ],
+        },
+        "target_id": {
+          "description": "Role or member ID for set_permission_overwrite / delete_permission_overwrite.",
+          "type": "string",
+        },
+        "target_type": {
+          "description": "Whether target_id is a 'role' (0) or 'member' (1) for set_permission_overwrite.",
+          "enum": [
+            "role",
+            "member",
+          ],
+          "type": "string",
+        },
+        "topic": {
+          "description": "Channel topic.",
+          "type": [
+            "string",
+            "null",
+          ],
+        },
+        "user_limit": {
+          "description": "Voice channel user limit (0–99).",
+          "type": "number",
+        },
+      },
+      "required": [
+        "op",
+      ],
+      "type": "object",
+    },
+  },
+  "admin_plan_guild": {
+    "description": "Propose server-level settings, invite, or webhook changes (update_guild, create_invite, delete_invite, create_webhook, delete_webhook). Nothing executes until the owner approves.",
+    "schema": {
+      "additionalProperties": false,
+      "properties": {
+        "afk_channel_id": {
+          "type": [
+            "string",
+            "null",
+          ],
+        },
+        "afk_timeout": {
+          "type": "number",
+        },
+        "audit_reason": {
+          "type": "string",
+        },
+        "channel_id": {
+          "description": "Target channel ID for create_invite / create_webhook.",
+          "type": "string",
+        },
+        "default_message_notifications": {
+          "description": "0=all, 1=mentions only.",
+          "type": "number",
+        },
+        "description": {
+          "description": "Guild description.",
+          "type": [
+            "string",
+            "null",
+          ],
+        },
+        "explicit_content_filter": {
+          "description": "0–2.",
+          "type": "number",
+        },
+        "invite_code": {
+          "description": "Invite code to delete.",
+          "type": "string",
+        },
+        "max_age": {
+          "description": "Invite duration in seconds (0–604800).",
+          "type": "number",
+        },
+        "max_uses": {
+          "description": "Max invite uses (0–100).",
+          "type": "number",
+        },
+        "name": {
+          "description": "Guild name (update_guild) or webhook name (create_webhook).",
+          "type": "string",
+        },
+        "op": {
+          "enum": [
+            "update_guild",
+            "create_invite",
+            "delete_invite",
+            "create_webhook",
+            "delete_webhook",
+          ],
+          "type": "string",
+        },
+        "system_channel_id": {
+          "type": [
+            "string",
+            "null",
+          ],
+        },
+        "temporary": {
+          "description": "Temporary membership invite.",
+          "type": "boolean",
+        },
+        "verification_level": {
+          "description": "0–4.",
+          "type": "number",
+        },
+        "webhook_id": {
+          "description": "Webhook ID to delete.",
+          "type": "string",
+        },
+      },
+      "required": [
+        "op",
+      ],
+      "type": "object",
+    },
+  },
+  "admin_plan_member": {
+    "description": "Propose a Discord member moderation/profile action (update_nickname, timeout, clear_timeout, kick, ban, unban). Nothing executes until the owner approves.",
+    "schema": {
+      "additionalProperties": false,
+      "properties": {
+        "audit_reason": {
+          "type": "string",
+        },
+        "delete_message_seconds": {
+          "description": "Optional seconds of recent messages to delete on ban (0–604800).",
+          "type": "number",
+        },
+        "nick": {
+          "description": "New nickname, or null to reset.",
+          "type": [
+            "string",
+            "null",
+          ],
+        },
+        "op": {
+          "enum": [
+            "update_nickname",
+            "timeout",
+            "clear_timeout",
+            "kick",
+            "ban",
+            "unban",
+          ],
+          "type": "string",
+        },
+        "timeout_minutes": {
+          "description": "Timeout duration in minutes (1–40320, up to 28 days).",
+          "type": "number",
+        },
+        "user_id": {
+          "description": "Target user ID.",
+          "type": "string",
+        },
+      },
+      "required": [
+        "op",
+        "user_id",
+      ],
+      "type": "object",
+    },
+  },
+  "admin_plan_message_thread": {
+    "description": "Propose a message or thread management action (pin_message, unpin_message, delete_message, bulk_delete_messages, update_thread, delete_thread). Nothing executes until the owner approves.",
+    "schema": {
+      "additionalProperties": false,
+      "properties": {
+        "archived": {
+          "description": "Archive/unarchive thread.",
+          "type": "boolean",
+        },
+        "audit_reason": {
+          "type": "string",
+        },
+        "auto_archive_duration": {
+          "description": "Auto-archive duration in minutes.",
+          "enum": [
+            60,
+            1440,
+            4320,
+            10080,
+          ],
+          "type": "number",
+        },
+        "channel_id": {
+          "description": "Target channel or thread ID.",
+          "type": "string",
+        },
+        "locked": {
+          "description": "Lock/unlock thread.",
+          "type": "boolean",
+        },
+        "message_id": {
+          "description": "Target message ID (for pin/unpin/delete_message).",
+          "type": "string",
+        },
+        "message_ids": {
+          "description": "2–100 message IDs (<14 days old) for bulk_delete_messages.",
+          "items": {
+            "type": "string",
+          },
+          "type": "array",
+        },
+        "name": {
+          "description": "Thread name for update_thread.",
+          "type": "string",
+        },
+        "op": {
+          "enum": [
+            "pin_message",
+            "unpin_message",
+            "delete_message",
+            "bulk_delete_messages",
+            "update_thread",
+            "delete_thread",
+          ],
+          "type": "string",
+        },
+        "rate_limit_per_user": {
+          "description": "Slowmode delay in seconds (0–21600).",
+          "type": "number",
+        },
+      },
+      "required": [
+        "op",
+        "channel_id",
+      ],
+      "type": "object",
+    },
+  },
+  "admin_plan_rest": {
+    "description": "Universal fallback planner for ANY Discord REST v10 write operation on guild 123456789012345678 not covered by the structured tools (e.g. AutoMod rules, scheduled events, emojis, onboarding, soundboard). Nothing executes until the owner approves.",
+    "schema": {
+      "additionalProperties": false,
+      "properties": {
+        "audit_reason": {
+          "description": "Short audit log reason.",
+          "type": "string",
+        },
+        "body": {
+          "description": "Optional JSON payload sent verbatim to Discord REST v10.",
+          "type": "object",
+        },
+        "description": {
+          "description": "Concise, accurate description of what this REST call changes.",
+          "type": "string",
+        },
+        "method": {
+          "enum": [
+            "POST",
+            "PATCH",
+            "PUT",
+            "DELETE",
+          ],
+          "type": "string",
+        },
+        "path": {
+          "description": "Discord REST v10 path starting with '/', scoped to guild 123456789012345678, a guild channel, a guild webhook, or an invite.",
+          "type": "string",
+        },
+      },
+      "required": [
+        "method",
+        "path",
+        "description",
+      ],
+      "type": "object",
+    },
+  },
+  "admin_plan_role": {
+    "description": "Propose a Discord role management action (create, update, reorder_position, delete, assign_member, remove_member). Uses human-readable permission names and hex colors. Nothing executes until the owner approves.",
+    "schema": {
+      "additionalProperties": false,
+      "properties": {
+        "audit_reason": {
+          "type": "string",
+        },
+        "color": {
+          "description": "Hex color like '#3498db' or 24-bit integer.",
+          "type": [
+            "string",
+            "number",
+          ],
+        },
+        "hoist": {
+          "description": "Display role separately in member list.",
+          "type": "boolean",
+        },
+        "mentionable": {
+          "type": "boolean",
+        },
+        "name": {
+          "type": "string",
+        },
+        "op": {
+          "enum": [
+            "create",
+            "update",
+            "reorder_position",
+            "delete",
+            "assign_member",
+            "remove_member",
+          ],
+          "type": "string",
+        },
+        "permissions": {
+          "description": "Full permission name list for this role (replaces the role's permission bitfield).",
+          "items": {
+            "type": "string",
+          },
+          "type": "array",
+        },
+        "position": {
+          "description": "New role position (for reorder_position).",
+          "type": "number",
+        },
+        "role_id": {
+          "description": "Target role ID (required for all ops except create).",
+          "type": "string",
+        },
+        "user_id": {
+          "description": "Target member user ID (for assign_member / remove_member).",
+          "type": "string",
+        },
+      },
+      "required": [
+        "op",
+      ],
+      "type": "object",
+    },
+  },
+  "discord_api_read": {
+    "description": "Read live Discord server state via Discord REST v10 GET for guild 123456789012345678. Common paths: /guilds/123456789012345678 (overview), /guilds/123456789012345678/channels (channel/category tree & overwrites), /guilds/123456789012345678/threads/active (active threads), /guilds/123456789012345678/roles (roles & permissions), /guilds/123456789012345678/members (query limit=100), /guilds/123456789012345678/members/search (query query=...), /guilds/123456789012345678/members/{userId}, /guilds/123456789012345678/audit-logs (query limit=25), /guilds/123456789012345678/bans, /guilds/123456789012345678/invites, /guilds/123456789012345678/webhooks, /channels/{channelId}, /channels/{channelId}/pins, /channels/{channelId}/webhooks. You may issue up to 10 read calls in one step (extra calls are dropped). Reads cost hops: gather everything you need in few, broad steps. To read a channel's message history, call /channels/{channelId}/messages with max_pages (up to 10, 100 messages per page) and, for a time window, since (ISO 8601): one such call returns a compact oldest-first transcript and replaces many plain page reads. If it stops with stoppedBecause 'page_limit' or 'payload_budget', continue with query { before: <nextBefore> }. For PUBLIC channels prefer get_recent_messages / search_chat_history, which are cheaper and need no hop.",
+    "schema": {
+      "additionalProperties": false,
+      "properties": {
+        "max_pages": {
+          "description": "Only for /channels/{id}/messages: follow up to this many pages of 100 messages (1-10) in one read and get a compact transcript.",
+          "type": "number",
+        },
+        "path": {
+          "description": "Discord REST v10 path starting with '/', e.g. '/guilds/123456789012345678/channels'. Do not include query parameters in path.",
+          "type": "string",
+        },
+        "query": {
+          "additionalProperties": {
+            "type": "string",
+          },
+          "description": "Optional query parameters as string key/value pairs (e.g. { limit: '25' }).",
+          "type": "object",
+        },
+        "since": {
+          "description": "Only with max_pages: ISO 8601 time; paging stops at the first message older than it.",
+          "type": "string",
+        },
+      },
+      "required": [
+        "path",
+      ],
+      "type": "object",
+    },
+  },
+}
+`;
+
 exports[`first-party tool schemas > match the recorded schemas and descriptions the model sees 1`] = `
 {
   "ask_user": {

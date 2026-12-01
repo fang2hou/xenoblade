@@ -19,12 +19,18 @@ import {
   type AdminConfig,
 } from "../admin-plans";
 import { isRecord } from "../guards";
+import { observeTool, type ToolFailureCode } from "./define";
 
 /** Maximum Runtime-proxied Discord GET requests queued in a single generation hop. */
 export const MAX_DISCORD_READS_PER_HOP = ADMIN_MAX_READS_PER_HOP;
 
 const MAX_DESCRIPTION_CHARS = 300;
 const MAX_REASON_CHARS = 200;
+
+/** The result of an admin tool call that threw, or whose arguments could not be read. */
+function adminToolFailure(code: ToolFailureCode) {
+  return { status: "error", code } as const;
+}
 
 function clampText(text: string, max: number): string {
   return Array.from(text.trim()).slice(0, max).join("");
@@ -1061,535 +1067,573 @@ export function createAdminTools(ctx: AdminToolContext): ToolSet {
   return {
     ...(adminReadsOpen(readBudget)
       ? {
-          discord_api_read: tool({
-            description:
-              `Read live Discord server state via Discord REST v10 GET for guild ${config.guildId}. ` +
-              `Common paths: /guilds/${config.guildId} (overview), /guilds/${config.guildId}/channels (channel/category tree & overwrites), ` +
-              `/guilds/${config.guildId}/threads/active (active threads), /guilds/${config.guildId}/roles (roles & permissions), ` +
-              `/guilds/${config.guildId}/members (query limit=100), /guilds/${config.guildId}/members/search (query query=...), ` +
-              `/guilds/${config.guildId}/members/{userId}, /guilds/${config.guildId}/audit-logs (query limit=25), ` +
-              `/guilds/${config.guildId}/bans, /guilds/${config.guildId}/invites, /guilds/${config.guildId}/webhooks, ` +
-              `/channels/{channelId}, /channels/{channelId}/pins, /channels/{channelId}/webhooks. ` +
-              `You may issue up to ${MAX_DISCORD_READS_PER_HOP} read calls in one step (extra calls are dropped). Reads cost hops: gather everything you need in few, broad steps. ` +
-              `To read a channel's message history, call /channels/{channelId}/messages with max_pages (up to ${ADMIN_MAX_MESSAGE_PAGES}, 100 messages per page) and, for a time window, since (ISO 8601): ` +
-              "one such call returns a compact oldest-first transcript and replaces many plain page reads. " +
-              "If it stops with stoppedBecause 'page_limit' or 'payload_budget', continue with query { before: <nextBefore> }. " +
-              "For PUBLIC channels prefer get_recent_messages / search_chat_history, which are cheaper and need no hop.",
-            inputSchema: jsonSchema<{
-              path: string;
-              query?: Record<string, string>;
-              max_pages?: number;
-              since?: string;
-            }>({
-              type: "object",
-              properties: {
-                path: {
-                  type: "string",
-                  description: `Discord REST v10 path starting with '/', e.g. '/guilds/${config.guildId}/channels'. Do not include query parameters in path.`,
+          discord_api_read: observeTool(
+            "discord_api_read",
+            tool({
+              description:
+                `Read live Discord server state via Discord REST v10 GET for guild ${config.guildId}. ` +
+                `Common paths: /guilds/${config.guildId} (overview), /guilds/${config.guildId}/channels (channel/category tree & overwrites), ` +
+                `/guilds/${config.guildId}/threads/active (active threads), /guilds/${config.guildId}/roles (roles & permissions), ` +
+                `/guilds/${config.guildId}/members (query limit=100), /guilds/${config.guildId}/members/search (query query=...), ` +
+                `/guilds/${config.guildId}/members/{userId}, /guilds/${config.guildId}/audit-logs (query limit=25), ` +
+                `/guilds/${config.guildId}/bans, /guilds/${config.guildId}/invites, /guilds/${config.guildId}/webhooks, ` +
+                `/channels/{channelId}, /channels/{channelId}/pins, /channels/{channelId}/webhooks. ` +
+                `You may issue up to ${MAX_DISCORD_READS_PER_HOP} read calls in one step (extra calls are dropped). Reads cost hops: gather everything you need in few, broad steps. ` +
+                `To read a channel's message history, call /channels/{channelId}/messages with max_pages (up to ${ADMIN_MAX_MESSAGE_PAGES}, 100 messages per page) and, for a time window, since (ISO 8601): ` +
+                "one such call returns a compact oldest-first transcript and replaces many plain page reads. " +
+                "If it stops with stoppedBecause 'page_limit' or 'payload_budget', continue with query { before: <nextBefore> }. " +
+                "For PUBLIC channels prefer get_recent_messages / search_chat_history, which are cheaper and need no hop.",
+              inputSchema: jsonSchema<{
+                path: string;
+                query?: Record<string, string>;
+                max_pages?: number;
+                since?: string;
+              }>({
+                type: "object",
+                properties: {
+                  path: {
+                    type: "string",
+                    description: `Discord REST v10 path starting with '/', e.g. '/guilds/${config.guildId}/channels'. Do not include query parameters in path.`,
+                  },
+                  query: {
+                    type: "object",
+                    description:
+                      "Optional query parameters as string key/value pairs (e.g. { limit: '25' }).",
+                    additionalProperties: { type: "string" },
+                  },
+                  max_pages: {
+                    type: "number",
+                    description: `Only for /channels/{id}/messages: follow up to this many pages of 100 messages (1-${ADMIN_MAX_MESSAGE_PAGES}) in one read and get a compact transcript.`,
+                  },
+                  since: {
+                    type: "string",
+                    description:
+                      "Only with max_pages: ISO 8601 time; paging stops at the first message older than it.",
+                  },
                 },
-                query: {
-                  type: "object",
-                  description:
-                    "Optional query parameters as string key/value pairs (e.g. { limit: '25' }).",
-                  additionalProperties: { type: "string" },
-                },
-                max_pages: {
-                  type: "number",
-                  description: `Only for /channels/{id}/messages: follow up to this many pages of 100 messages (1-${ADMIN_MAX_MESSAGE_PAGES}) in one read and get a compact transcript.`,
-                },
-                since: {
-                  type: "string",
-                  description:
-                    "Only with max_pages: ISO 8601 time; paging stops at the first message older than it.",
-                },
-              },
-              required: ["path"],
-              additionalProperties: false,
-            }),
-            execute: async (args: unknown) => {
-              if (!isRecord(args) || typeof args.path !== "string") {
-                return { status: "error", code: "invalid_input" };
-              }
-              const paging = parsePaging(args);
-              if (paging === null) {
-                return { status: "error", code: "invalid_paging" };
-              }
-              const query = parseQueryParams(args.query);
-              if (query === null) {
-                return { status: "error", code: "invalid_query" };
-              }
-              const check = validateAdminRestPath(args.path, config, "read");
-              if (!check.ok) {
-                return { status: "rejected", reason: check.reason };
-              }
-              if (paging !== undefined && !CHANNEL_MESSAGES_PATH.test(check.normalizedPath)) {
-                return { status: "error", code: "paging_only_for_channel_messages" };
-              }
-              const key = readLookupKey(check.normalizedPath, query, paging);
-              const existing = cachedReads.get(key);
-              if (existing !== undefined) {
-                return {
-                  status: existing.ok ? "ok" : "error",
-                  cached: true,
-                  httpStatus: existing.status,
-                  ...(existing.ok
-                    ? { data: existing.data }
-                    : { error: existing.error ?? "read_failed" }),
+                required: ["path"],
+                additionalProperties: false,
+              }),
+              execute: async (args: unknown) => {
+                if (!isRecord(args) || typeof args.path !== "string") {
+                  return { status: "error", code: "invalid_input" };
+                }
+                const paging = parsePaging(args);
+                if (paging === null) {
+                  return { status: "error", code: "invalid_paging" };
+                }
+                const query = parseQueryParams(args.query);
+                if (query === null) {
+                  return { status: "error", code: "invalid_query" };
+                }
+                const check = validateAdminRestPath(args.path, config, "read");
+                if (!check.ok) {
+                  return { status: "rejected", reason: check.reason };
+                }
+                if (paging !== undefined && !CHANNEL_MESSAGES_PATH.test(check.normalizedPath)) {
+                  return { status: "error", code: "paging_only_for_channel_messages" };
+                }
+                const key = readLookupKey(check.normalizedPath, query, paging);
+                const existing = cachedReads.get(key);
+                if (existing !== undefined) {
+                  return {
+                    status: existing.ok ? "ok" : "error",
+                    cached: true,
+                    httpStatus: existing.status,
+                    ...(existing.ok
+                      ? { data: existing.data }
+                      : { error: existing.error ?? "read_failed" }),
+                  };
+                }
+                const request: DiscordReadRequest = {
+                  id: crypto.randomUUID(),
+                  path: check.normalizedPath,
+                  ...(query === undefined ? {} : { query }),
+                  ...(paging === undefined ? {} : { paging }),
                 };
-              }
-              const request: DiscordReadRequest = {
-                id: crypto.randomUUID(),
-                path: check.normalizedPath,
-                ...(query === undefined ? {} : { query }),
-                ...(paging === undefined ? {} : { paging }),
-              };
-              return { status: "waiting_for_runtime_read", request };
-            },
-          }),
+                return { status: "waiting_for_runtime_read", request };
+              },
+            }),
+            adminToolFailure,
+          ),
         }
       : {}),
 
-    admin_plan_batch: tool({
-      description:
-        `Propose multiple Discord administration operations in a single tool call (up to ${MAX_ADMIN_OPERATIONS} total per approval plan). ` +
-        "Use this whenever updating multiple roles, channels, or permission overwrites to minimize tool steps. " +
-        "Each entry specifies `tool` ('channel' | 'role' | 'member' | 'message_thread' | 'guild' | 'rest') and `params` matching the corresponding `admin_plan_*` tool. " +
-        "Nothing executes until the owner clicks Approve.",
-      inputSchema: jsonSchema<{
-        operations: Array<{
-          tool: "channel" | "role" | "member" | "message_thread" | "guild" | "rest";
-          params: Record<string, unknown>;
-        }>;
-      }>({
-        type: "object",
-        properties: {
-          operations: {
-            type: "array",
-            minItems: 1,
-            maxItems: MAX_ADMIN_OPERATIONS,
-            description: "Ordered list of administration operations to plan in one batch.",
-            items: {
-              type: "object",
-              properties: {
-                tool: {
-                  type: "string",
-                  enum: ["channel", "role", "member", "message_thread", "guild", "rest"],
-                  description:
-                    "Which structured planner (or 'rest') validates and builds `params`.",
+    admin_plan_batch: observeTool(
+      "admin_plan_batch",
+      tool({
+        description:
+          `Propose multiple Discord administration operations in a single tool call (up to ${MAX_ADMIN_OPERATIONS} total per approval plan). ` +
+          "Use this whenever updating multiple roles, channels, or permission overwrites to minimize tool steps. " +
+          "Each entry specifies `tool` ('channel' | 'role' | 'member' | 'message_thread' | 'guild' | 'rest') and `params` matching the corresponding `admin_plan_*` tool. " +
+          "Nothing executes until the owner clicks Approve.",
+        inputSchema: jsonSchema<{
+          operations: Array<{
+            tool: "channel" | "role" | "member" | "message_thread" | "guild" | "rest";
+            params: Record<string, unknown>;
+          }>;
+        }>({
+          type: "object",
+          properties: {
+            operations: {
+              type: "array",
+              minItems: 1,
+              maxItems: MAX_ADMIN_OPERATIONS,
+              description: "Ordered list of administration operations to plan in one batch.",
+              items: {
+                type: "object",
+                properties: {
+                  tool: {
+                    type: "string",
+                    enum: ["channel", "role", "member", "message_thread", "guild", "rest"],
+                    description:
+                      "Which structured planner (or 'rest') validates and builds `params`.",
+                  },
+                  params: {
+                    type: "object",
+                    description: "Arguments matching the chosen `admin_plan_<tool>` schema.",
+                  },
                 },
-                params: {
-                  type: "object",
-                  description: "Arguments matching the chosen `admin_plan_<tool>` schema.",
-                },
+                required: ["tool", "params"],
+                additionalProperties: false,
               },
-              required: ["tool", "params"],
-              additionalProperties: false,
             },
           },
-        },
-        required: ["operations"],
-        additionalProperties: false,
-      }),
-      execute: async (args: unknown) => {
-        if (!isRecord(args) || !Array.isArray(args.operations) || args.operations.length === 0) {
-          return { status: "error", code: "invalid_input" };
-        }
-        const proposedOps: AdminRestOperation[] = [];
-        const results: Array<Record<string, unknown>> = [];
-        let hitLimit = false;
+          required: ["operations"],
+          additionalProperties: false,
+        }),
+        execute: async (args: unknown) => {
+          if (!isRecord(args) || !Array.isArray(args.operations) || args.operations.length === 0) {
+            return { status: "error", code: "invalid_input" };
+          }
+          const proposedOps: AdminRestOperation[] = [];
+          const results: Array<Record<string, unknown>> = [];
+          let hitLimit = false;
 
-        for (const [index, entry] of args.operations.entries()) {
-          if (!isRecord(entry) || !isRecord(entry.params)) {
-            results.push({ index, status: "error", code: "invalid_batch_entry" });
-            continue;
+          for (const [index, entry] of args.operations.entries()) {
+            if (!isRecord(entry) || !isRecord(entry.params)) {
+              results.push({ index, status: "error", code: "invalid_batch_entry" });
+              continue;
+            }
+            const targetTool = normalizeBatchToolName(entry.tool);
+            if (targetTool === null) {
+              results.push({ index, status: "error", code: "invalid_batch_tool" });
+              continue;
+            }
+            if (plannedCount >= MAX_ADMIN_OPERATIONS) {
+              hitLimit = true;
+              results.push({
+                index,
+                status: "rejected",
+                reason: "plan_operation_limit_reached",
+                limit: MAX_ADMIN_OPERATIONS,
+              });
+              continue;
+            }
+
+            let outcome: PlanOutcome;
+            if (targetTool === "channel") {
+              outcome = planChannelArgs(entry.params, config, protectedChannelIds);
+            } else if (targetTool === "role") {
+              outcome = planRoleArgs(entry.params, config, protectedChannelIds);
+            } else if (targetTool === "member") {
+              outcome = planMemberArgs(entry.params, config, protectedChannelIds);
+            } else if (targetTool === "message_thread") {
+              outcome = planMessageThreadArgs(entry.params, config, protectedChannelIds);
+            } else if (targetTool === "guild") {
+              outcome = planGuildArgs(entry.params, config, protectedChannelIds);
+            } else {
+              outcome = planRestArgs(entry.params, config, protectedChannelIds);
+            }
+
+            if (!outcome.ok) {
+              results.push(
+                outcome.status === "rejected"
+                  ? { index, status: "rejected", reason: outcome.reason }
+                  : {
+                      index,
+                      status: "error",
+                      code: outcome.code,
+                      ...(outcome.unknown ? { unknown: outcome.unknown } : {}),
+                    },
+              );
+              continue;
+            }
+
+            plannedCount += 1;
+            proposedOps.push(outcome.operation);
+            results.push({ index, status: "proposed", operation: outcome.operation });
           }
-          const targetTool = normalizeBatchToolName(entry.tool);
-          if (targetTool === null) {
-            results.push({ index, status: "error", code: "invalid_batch_tool" });
-            continue;
-          }
-          if (plannedCount >= MAX_ADMIN_OPERATIONS) {
-            hitLimit = true;
-            results.push({
-              index,
+
+          if (proposedOps.length === 0 && hitLimit) {
+            return {
               status: "rejected",
               reason: "plan_operation_limit_reached",
               limit: MAX_ADMIN_OPERATIONS,
-            });
-            continue;
+              results,
+            };
           }
 
-          let outcome: PlanOutcome;
-          if (targetTool === "channel") {
-            outcome = planChannelArgs(entry.params, config, protectedChannelIds);
-          } else if (targetTool === "role") {
-            outcome = planRoleArgs(entry.params, config, protectedChannelIds);
-          } else if (targetTool === "member") {
-            outcome = planMemberArgs(entry.params, config, protectedChannelIds);
-          } else if (targetTool === "message_thread") {
-            outcome = planMessageThreadArgs(entry.params, config, protectedChannelIds);
-          } else if (targetTool === "guild") {
-            outcome = planGuildArgs(entry.params, config, protectedChannelIds);
-          } else {
-            outcome = planRestArgs(entry.params, config, protectedChannelIds);
-          }
-
-          if (!outcome.ok) {
-            results.push(
-              outcome.status === "rejected"
-                ? { index, status: "rejected", reason: outcome.reason }
-                : {
-                    index,
-                    status: "error",
-                    code: outcome.code,
-                    ...(outcome.unknown ? { unknown: outcome.unknown } : {}),
-                  },
-            );
-            continue;
-          }
-
-          plannedCount += 1;
-          proposedOps.push(outcome.operation);
-          results.push({ index, status: "proposed", operation: outcome.operation });
-        }
-
-        if (proposedOps.length === 0 && hitLimit) {
           return {
-            status: "rejected",
-            reason: "plan_operation_limit_reached",
+            status: proposedOps.length > 0 ? "proposed_batch" : "rejected",
+            proposedCount: proposedOps.length,
+            rejectedCount: results.length - proposedOps.length,
+            plannedCount,
+            remainingSlots: MAX_ADMIN_OPERATIONS - plannedCount,
             limit: MAX_ADMIN_OPERATIONS,
+            operations: proposedOps,
             results,
           };
-        }
+        },
+      }),
+      adminToolFailure,
+    ),
 
-        return {
-          status: proposedOps.length > 0 ? "proposed_batch" : "rejected",
-          proposedCount: proposedOps.length,
-          rejectedCount: results.length - proposedOps.length,
-          plannedCount,
-          remainingSlots: MAX_ADMIN_OPERATIONS - plannedCount,
-          limit: MAX_ADMIN_OPERATIONS,
-          operations: proposedOps,
-          results,
-        };
-      },
-    }),
-
-    admin_plan_channel: tool({
-      description:
-        "Propose a Discord channel or category administration change (create, update, delete, set_permission_overwrite, delete_permission_overwrite). " +
-        "For op='update', pass `permission_overwrites` to replace ALL overwrites on the channel in a single PATCH /channels/:id call. " +
-        "Uses human-readable Discord permission names (e.g. 'ViewChannel', 'SendMessages', 'ManageMessages'). " +
-        "Nothing executes until the owner clicks Approve.",
-      inputSchema: jsonSchema<Record<string, unknown>>({
-        type: "object",
-        properties: {
-          op: {
-            type: "string",
-            enum: [
-              "create",
-              "update",
-              "delete",
-              "set_permission_overwrite",
-              "delete_permission_overwrite",
-            ],
-          },
-          channel_id: {
-            type: "string",
-            description: "Target channel ID (required for all ops except create).",
-          },
-          name: {
-            type: "string",
-            description: "Channel name (required for create; optional for update).",
-          },
-          channel_type: {
-            type: "number",
-            description:
-              "Discord channel type for create: 0=GuildText, 2=GuildVoice, 4=GuildCategory, 5=GuildAnnouncement, 13=GuildStageVoice, 15=GuildForum.",
-          },
-          parent_id: {
-            type: ["string", "null"],
-            description: "Category ID to place the channel under, or null to uncategorize.",
-          },
-          topic: { type: ["string", "null"], description: "Channel topic." },
-          position: { type: "number", description: "Sorting position." },
-          nsfw: { type: "boolean" },
-          rate_limit_per_user: {
-            type: "number",
-            description: "Slowmode delay in seconds (0–21600).",
-          },
-          bitrate: { type: "number", description: "Voice channel bitrate in bits (8000–384000)." },
-          user_limit: { type: "number", description: "Voice channel user limit (0–99)." },
-          rtc_region: {
-            type: ["string", "null"],
-            description: "Voice RTC region override or null for auto.",
-          },
-          permission_overwrites: {
-            type: "array",
-            description:
-              "Full replacement list of permission overwrites for op='update' or op='create' (single PATCH/POST). " +
-              "Replaces all existing overwrites on the channel when passed to op='update'.",
-            items: {
-              type: "object",
-              properties: {
-                target_id: { type: "string", description: "Role or member snowflake ID." },
-                target_type: {
-                  type: "string",
-                  enum: ["role", "member"],
-                  description: "Whether target_id is a 'role' (0) or 'member' (1).",
-                },
-                allow_permissions: {
-                  type: "array",
-                  items: { type: "string" },
-                  description: "Permission names to ALLOW.",
-                },
-                deny_permissions: {
-                  type: "array",
-                  items: { type: "string" },
-                  description: "Permission names to DENY.",
-                },
-              },
-              required: ["target_id", "target_type"],
-              additionalProperties: false,
+    admin_plan_channel: observeTool(
+      "admin_plan_channel",
+      tool({
+        description:
+          "Propose a Discord channel or category administration change (create, update, delete, set_permission_overwrite, delete_permission_overwrite). " +
+          "For op='update', pass `permission_overwrites` to replace ALL overwrites on the channel in a single PATCH /channels/:id call. " +
+          "Uses human-readable Discord permission names (e.g. 'ViewChannel', 'SendMessages', 'ManageMessages'). " +
+          "Nothing executes until the owner clicks Approve.",
+        inputSchema: jsonSchema<Record<string, unknown>>({
+          type: "object",
+          properties: {
+            op: {
+              type: "string",
+              enum: [
+                "create",
+                "update",
+                "delete",
+                "set_permission_overwrite",
+                "delete_permission_overwrite",
+              ],
             },
+            channel_id: {
+              type: "string",
+              description: "Target channel ID (required for all ops except create).",
+            },
+            name: {
+              type: "string",
+              description: "Channel name (required for create; optional for update).",
+            },
+            channel_type: {
+              type: "number",
+              description:
+                "Discord channel type for create: 0=GuildText, 2=GuildVoice, 4=GuildCategory, 5=GuildAnnouncement, 13=GuildStageVoice, 15=GuildForum.",
+            },
+            parent_id: {
+              type: ["string", "null"],
+              description: "Category ID to place the channel under, or null to uncategorize.",
+            },
+            topic: { type: ["string", "null"], description: "Channel topic." },
+            position: { type: "number", description: "Sorting position." },
+            nsfw: { type: "boolean" },
+            rate_limit_per_user: {
+              type: "number",
+              description: "Slowmode delay in seconds (0–21600).",
+            },
+            bitrate: {
+              type: "number",
+              description: "Voice channel bitrate in bits (8000–384000).",
+            },
+            user_limit: { type: "number", description: "Voice channel user limit (0–99)." },
+            rtc_region: {
+              type: ["string", "null"],
+              description: "Voice RTC region override or null for auto.",
+            },
+            permission_overwrites: {
+              type: "array",
+              description:
+                "Full replacement list of permission overwrites for op='update' or op='create' (single PATCH/POST). " +
+                "Replaces all existing overwrites on the channel when passed to op='update'.",
+              items: {
+                type: "object",
+                properties: {
+                  target_id: { type: "string", description: "Role or member snowflake ID." },
+                  target_type: {
+                    type: "string",
+                    enum: ["role", "member"],
+                    description: "Whether target_id is a 'role' (0) or 'member' (1).",
+                  },
+                  allow_permissions: {
+                    type: "array",
+                    items: { type: "string" },
+                    description: "Permission names to ALLOW.",
+                  },
+                  deny_permissions: {
+                    type: "array",
+                    items: { type: "string" },
+                    description: "Permission names to DENY.",
+                  },
+                },
+                required: ["target_id", "target_type"],
+                additionalProperties: false,
+              },
+            },
+            target_id: {
+              type: "string",
+              description:
+                "Role or member ID for set_permission_overwrite / delete_permission_overwrite.",
+            },
+            target_type: {
+              type: "string",
+              enum: ["role", "member"],
+              description:
+                "Whether target_id is a 'role' (0) or 'member' (1) for set_permission_overwrite.",
+            },
+            allow_permissions: {
+              type: "array",
+              items: { type: "string" },
+              description: "Permission names to ALLOW in the overwrite.",
+            },
+            deny_permissions: {
+              type: "array",
+              items: { type: "string" },
+              description: "Permission names to DENY in the overwrite.",
+            },
+            audit_reason: { type: "string", description: "Short audit log reason." },
           },
-          target_id: {
-            type: "string",
-            description:
-              "Role or member ID for set_permission_overwrite / delete_permission_overwrite.",
-          },
-          target_type: {
-            type: "string",
-            enum: ["role", "member"],
-            description:
-              "Whether target_id is a 'role' (0) or 'member' (1) for set_permission_overwrite.",
-          },
-          allow_permissions: {
-            type: "array",
-            items: { type: "string" },
-            description: "Permission names to ALLOW in the overwrite.",
-          },
-          deny_permissions: {
-            type: "array",
-            items: { type: "string" },
-            description: "Permission names to DENY in the overwrite.",
-          },
-          audit_reason: { type: "string", description: "Short audit log reason." },
-        },
-        required: ["op"],
-        additionalProperties: false,
+          required: ["op"],
+          additionalProperties: false,
+        }),
+        execute: async (args: unknown) =>
+          formatOutcome(planChannelArgs(args, config, protectedChannelIds)),
       }),
-      execute: async (args: unknown) =>
-        formatOutcome(planChannelArgs(args, config, protectedChannelIds)),
-    }),
+      adminToolFailure,
+    ),
 
-    admin_plan_role: tool({
-      description:
-        "Propose a Discord role management action (create, update, reorder_position, delete, assign_member, remove_member). " +
-        "Uses human-readable permission names and hex colors. Nothing executes until the owner approves.",
-      inputSchema: jsonSchema<Record<string, unknown>>({
-        type: "object",
-        properties: {
-          op: {
-            type: "string",
-            enum: [
-              "create",
-              "update",
-              "reorder_position",
-              "delete",
-              "assign_member",
-              "remove_member",
-            ],
+    admin_plan_role: observeTool(
+      "admin_plan_role",
+      tool({
+        description:
+          "Propose a Discord role management action (create, update, reorder_position, delete, assign_member, remove_member). " +
+          "Uses human-readable permission names and hex colors. Nothing executes until the owner approves.",
+        inputSchema: jsonSchema<Record<string, unknown>>({
+          type: "object",
+          properties: {
+            op: {
+              type: "string",
+              enum: [
+                "create",
+                "update",
+                "reorder_position",
+                "delete",
+                "assign_member",
+                "remove_member",
+              ],
+            },
+            role_id: {
+              type: "string",
+              description: "Target role ID (required for all ops except create).",
+            },
+            user_id: {
+              type: "string",
+              description: "Target member user ID (for assign_member / remove_member).",
+            },
+            name: { type: "string" },
+            color: {
+              type: ["string", "number"],
+              description: "Hex color like '#3498db' or 24-bit integer.",
+            },
+            hoist: { type: "boolean", description: "Display role separately in member list." },
+            mentionable: { type: "boolean" },
+            position: { type: "number", description: "New role position (for reorder_position)." },
+            permissions: {
+              type: "array",
+              items: { type: "string" },
+              description:
+                "Full permission name list for this role (replaces the role's permission bitfield).",
+            },
+            audit_reason: { type: "string" },
           },
-          role_id: {
-            type: "string",
-            description: "Target role ID (required for all ops except create).",
-          },
-          user_id: {
-            type: "string",
-            description: "Target member user ID (for assign_member / remove_member).",
-          },
-          name: { type: "string" },
-          color: {
-            type: ["string", "number"],
-            description: "Hex color like '#3498db' or 24-bit integer.",
-          },
-          hoist: { type: "boolean", description: "Display role separately in member list." },
-          mentionable: { type: "boolean" },
-          position: { type: "number", description: "New role position (for reorder_position)." },
-          permissions: {
-            type: "array",
-            items: { type: "string" },
-            description:
-              "Full permission name list for this role (replaces the role's permission bitfield).",
-          },
-          audit_reason: { type: "string" },
-        },
-        required: ["op"],
-        additionalProperties: false,
+          required: ["op"],
+          additionalProperties: false,
+        }),
+        execute: async (args: unknown) =>
+          formatOutcome(planRoleArgs(args, config, protectedChannelIds)),
       }),
-      execute: async (args: unknown) =>
-        formatOutcome(planRoleArgs(args, config, protectedChannelIds)),
-    }),
+      adminToolFailure,
+    ),
 
-    admin_plan_member: tool({
-      description:
-        "Propose a Discord member moderation/profile action (update_nickname, timeout, clear_timeout, kick, ban, unban). " +
-        "Nothing executes until the owner approves.",
-      inputSchema: jsonSchema<Record<string, unknown>>({
-        type: "object",
-        properties: {
-          op: {
-            type: "string",
-            enum: ["update_nickname", "timeout", "clear_timeout", "kick", "ban", "unban"],
+    admin_plan_member: observeTool(
+      "admin_plan_member",
+      tool({
+        description:
+          "Propose a Discord member moderation/profile action (update_nickname, timeout, clear_timeout, kick, ban, unban). " +
+          "Nothing executes until the owner approves.",
+        inputSchema: jsonSchema<Record<string, unknown>>({
+          type: "object",
+          properties: {
+            op: {
+              type: "string",
+              enum: ["update_nickname", "timeout", "clear_timeout", "kick", "ban", "unban"],
+            },
+            user_id: { type: "string", description: "Target user ID." },
+            nick: { type: ["string", "null"], description: "New nickname, or null to reset." },
+            timeout_minutes: {
+              type: "number",
+              description: "Timeout duration in minutes (1–40320, up to 28 days).",
+            },
+            delete_message_seconds: {
+              type: "number",
+              description: "Optional seconds of recent messages to delete on ban (0–604800).",
+            },
+            audit_reason: { type: "string" },
           },
-          user_id: { type: "string", description: "Target user ID." },
-          nick: { type: ["string", "null"], description: "New nickname, or null to reset." },
-          timeout_minutes: {
-            type: "number",
-            description: "Timeout duration in minutes (1–40320, up to 28 days).",
-          },
-          delete_message_seconds: {
-            type: "number",
-            description: "Optional seconds of recent messages to delete on ban (0–604800).",
-          },
-          audit_reason: { type: "string" },
-        },
-        required: ["op", "user_id"],
-        additionalProperties: false,
+          required: ["op", "user_id"],
+          additionalProperties: false,
+        }),
+        execute: async (args: unknown) =>
+          formatOutcome(planMemberArgs(args, config, protectedChannelIds)),
       }),
-      execute: async (args: unknown) =>
-        formatOutcome(planMemberArgs(args, config, protectedChannelIds)),
-    }),
+      adminToolFailure,
+    ),
 
-    admin_plan_message_thread: tool({
-      description:
-        "Propose a message or thread management action (pin_message, unpin_message, delete_message, bulk_delete_messages, update_thread, delete_thread). " +
-        "Nothing executes until the owner approves.",
-      inputSchema: jsonSchema<Record<string, unknown>>({
-        type: "object",
-        properties: {
-          op: {
-            type: "string",
-            enum: [
-              "pin_message",
-              "unpin_message",
-              "delete_message",
-              "bulk_delete_messages",
-              "update_thread",
-              "delete_thread",
-            ],
+    admin_plan_message_thread: observeTool(
+      "admin_plan_message_thread",
+      tool({
+        description:
+          "Propose a message or thread management action (pin_message, unpin_message, delete_message, bulk_delete_messages, update_thread, delete_thread). " +
+          "Nothing executes until the owner approves.",
+        inputSchema: jsonSchema<Record<string, unknown>>({
+          type: "object",
+          properties: {
+            op: {
+              type: "string",
+              enum: [
+                "pin_message",
+                "unpin_message",
+                "delete_message",
+                "bulk_delete_messages",
+                "update_thread",
+                "delete_thread",
+              ],
+            },
+            channel_id: { type: "string", description: "Target channel or thread ID." },
+            message_id: {
+              type: "string",
+              description: "Target message ID (for pin/unpin/delete_message).",
+            },
+            message_ids: {
+              type: "array",
+              items: { type: "string" },
+              description: "2–100 message IDs (<14 days old) for bulk_delete_messages.",
+            },
+            name: { type: "string", description: "Thread name for update_thread." },
+            archived: { type: "boolean", description: "Archive/unarchive thread." },
+            locked: { type: "boolean", description: "Lock/unlock thread." },
+            auto_archive_duration: {
+              type: "number",
+              enum: [60, 1440, 4320, 10080],
+              description: "Auto-archive duration in minutes.",
+            },
+            rate_limit_per_user: {
+              type: "number",
+              description: "Slowmode delay in seconds (0–21600).",
+            },
+            audit_reason: { type: "string" },
           },
-          channel_id: { type: "string", description: "Target channel or thread ID." },
-          message_id: {
-            type: "string",
-            description: "Target message ID (for pin/unpin/delete_message).",
-          },
-          message_ids: {
-            type: "array",
-            items: { type: "string" },
-            description: "2–100 message IDs (<14 days old) for bulk_delete_messages.",
-          },
-          name: { type: "string", description: "Thread name for update_thread." },
-          archived: { type: "boolean", description: "Archive/unarchive thread." },
-          locked: { type: "boolean", description: "Lock/unlock thread." },
-          auto_archive_duration: {
-            type: "number",
-            enum: [60, 1440, 4320, 10080],
-            description: "Auto-archive duration in minutes.",
-          },
-          rate_limit_per_user: {
-            type: "number",
-            description: "Slowmode delay in seconds (0–21600).",
-          },
-          audit_reason: { type: "string" },
-        },
-        required: ["op", "channel_id"],
-        additionalProperties: false,
+          required: ["op", "channel_id"],
+          additionalProperties: false,
+        }),
+        execute: async (args: unknown) =>
+          formatOutcome(planMessageThreadArgs(args, config, protectedChannelIds)),
       }),
-      execute: async (args: unknown) =>
-        formatOutcome(planMessageThreadArgs(args, config, protectedChannelIds)),
-    }),
+      adminToolFailure,
+    ),
 
-    admin_plan_guild: tool({
-      description:
-        "Propose server-level settings, invite, or webhook changes (update_guild, create_invite, delete_invite, create_webhook, delete_webhook). " +
-        "Nothing executes until the owner approves.",
-      inputSchema: jsonSchema<Record<string, unknown>>({
-        type: "object",
-        properties: {
-          op: {
-            type: "string",
-            enum: [
-              "update_guild",
-              "create_invite",
-              "delete_invite",
-              "create_webhook",
-              "delete_webhook",
-            ],
+    admin_plan_guild: observeTool(
+      "admin_plan_guild",
+      tool({
+        description:
+          "Propose server-level settings, invite, or webhook changes (update_guild, create_invite, delete_invite, create_webhook, delete_webhook). " +
+          "Nothing executes until the owner approves.",
+        inputSchema: jsonSchema<Record<string, unknown>>({
+          type: "object",
+          properties: {
+            op: {
+              type: "string",
+              enum: [
+                "update_guild",
+                "create_invite",
+                "delete_invite",
+                "create_webhook",
+                "delete_webhook",
+              ],
+            },
+            name: {
+              type: "string",
+              description: "Guild name (update_guild) or webhook name (create_webhook).",
+            },
+            description: { type: ["string", "null"], description: "Guild description." },
+            verification_level: { type: "number", description: "0–4." },
+            default_message_notifications: {
+              type: "number",
+              description: "0=all, 1=mentions only.",
+            },
+            explicit_content_filter: { type: "number", description: "0–2." },
+            afk_channel_id: { type: ["string", "null"] },
+            afk_timeout: { type: "number" },
+            system_channel_id: { type: ["string", "null"] },
+            channel_id: {
+              type: "string",
+              description: "Target channel ID for create_invite / create_webhook.",
+            },
+            max_age: { type: "number", description: "Invite duration in seconds (0–604800)." },
+            max_uses: { type: "number", description: "Max invite uses (0–100)." },
+            temporary: { type: "boolean", description: "Temporary membership invite." },
+            invite_code: { type: "string", description: "Invite code to delete." },
+            webhook_id: { type: "string", description: "Webhook ID to delete." },
+            audit_reason: { type: "string" },
           },
-          name: {
-            type: "string",
-            description: "Guild name (update_guild) or webhook name (create_webhook).",
-          },
-          description: { type: ["string", "null"], description: "Guild description." },
-          verification_level: { type: "number", description: "0–4." },
-          default_message_notifications: { type: "number", description: "0=all, 1=mentions only." },
-          explicit_content_filter: { type: "number", description: "0–2." },
-          afk_channel_id: { type: ["string", "null"] },
-          afk_timeout: { type: "number" },
-          system_channel_id: { type: ["string", "null"] },
-          channel_id: {
-            type: "string",
-            description: "Target channel ID for create_invite / create_webhook.",
-          },
-          max_age: { type: "number", description: "Invite duration in seconds (0–604800)." },
-          max_uses: { type: "number", description: "Max invite uses (0–100)." },
-          temporary: { type: "boolean", description: "Temporary membership invite." },
-          invite_code: { type: "string", description: "Invite code to delete." },
-          webhook_id: { type: "string", description: "Webhook ID to delete." },
-          audit_reason: { type: "string" },
-        },
-        required: ["op"],
-        additionalProperties: false,
+          required: ["op"],
+          additionalProperties: false,
+        }),
+        execute: async (args: unknown) =>
+          formatOutcome(planGuildArgs(args, config, protectedChannelIds)),
       }),
-      execute: async (args: unknown) =>
-        formatOutcome(planGuildArgs(args, config, protectedChannelIds)),
-    }),
+      adminToolFailure,
+    ),
 
-    admin_plan_rest: tool({
-      description:
-        `Universal fallback planner for ANY Discord REST v10 write operation on guild ${config.guildId} not covered by the structured tools ` +
-        "(e.g. AutoMod rules, scheduled events, emojis, onboarding, soundboard). Nothing executes until the owner approves.",
-      inputSchema: jsonSchema<{
-        method: AdminHttpMethod;
-        path: string;
-        body?: Record<string, unknown> | Array<Record<string, unknown>>;
-        description: string;
-        audit_reason?: string;
-      }>({
-        type: "object",
-        properties: {
-          method: { type: "string", enum: ["POST", "PATCH", "PUT", "DELETE"] },
-          path: {
-            type: "string",
-            description: `Discord REST v10 path starting with '/', scoped to guild ${config.guildId}, a guild channel, a guild webhook, or an invite.`,
+    admin_plan_rest: observeTool(
+      "admin_plan_rest",
+      tool({
+        description:
+          `Universal fallback planner for ANY Discord REST v10 write operation on guild ${config.guildId} not covered by the structured tools ` +
+          "(e.g. AutoMod rules, scheduled events, emojis, onboarding, soundboard). Nothing executes until the owner approves.",
+        inputSchema: jsonSchema<{
+          method: AdminHttpMethod;
+          path: string;
+          body?: Record<string, unknown> | Array<Record<string, unknown>>;
+          description: string;
+          audit_reason?: string;
+        }>({
+          type: "object",
+          properties: {
+            method: { type: "string", enum: ["POST", "PATCH", "PUT", "DELETE"] },
+            path: {
+              type: "string",
+              description: `Discord REST v10 path starting with '/', scoped to guild ${config.guildId}, a guild channel, a guild webhook, or an invite.`,
+            },
+            body: {
+              type: "object",
+              description: "Optional JSON payload sent verbatim to Discord REST v10.",
+            },
+            description: {
+              type: "string",
+              description: "Concise, accurate description of what this REST call changes.",
+            },
+            audit_reason: { type: "string", description: "Short audit log reason." },
           },
-          body: {
-            type: "object",
-            description: "Optional JSON payload sent verbatim to Discord REST v10.",
-          },
-          description: {
-            type: "string",
-            description: "Concise, accurate description of what this REST call changes.",
-          },
-          audit_reason: { type: "string", description: "Short audit log reason." },
-        },
-        required: ["method", "path", "description"],
-        additionalProperties: false,
+          required: ["method", "path", "description"],
+          additionalProperties: false,
+        }),
+        execute: async (args: unknown) =>
+          formatOutcome(planRestArgs(args, config, protectedChannelIds)),
       }),
-      execute: async (args: unknown) =>
-        formatOutcome(planRestArgs(args, config, protectedChannelIds)),
-    }),
+      adminToolFailure,
+    ),
   };
 }
