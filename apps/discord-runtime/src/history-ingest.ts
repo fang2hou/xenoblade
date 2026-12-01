@@ -246,6 +246,30 @@ export class HistoryIngestBuffer {
     });
   }
 
+  /**
+   * Tell the Worker which Discord messages a reply became (ADR-017), so its
+   * stored bot turn keeps their gateway echo out of the index and goes with
+   * them when one is deleted. Sent at once and best-effort: a lost link costs
+   * one duplicate row that ages out. Never rejects.
+   */
+  async linkBotReply(
+    guildId: string,
+    triggerMessageId: string,
+    replyMessageIds: readonly string[],
+  ): Promise<void> {
+    if (this.stopped || replyMessageIds.length === 0) return;
+    try {
+      await this.send({
+        guildId,
+        upserts: [],
+        deletes: [],
+        botReplies: [{ triggerMessageId, replyMessageIds: replyMessageIds.slice(0, 10) }],
+      });
+    } catch (error) {
+      this.logEventError(error);
+    }
+  }
+
   /** Send everything pending now: waits for flushes already running, then drains every guild. */
   async flush(): Promise<void> {
     await Promise.all(this.inFlight.values());
