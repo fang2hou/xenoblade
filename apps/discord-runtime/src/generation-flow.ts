@@ -59,7 +59,7 @@ import { sendTyping } from "./output";
 import { StagedStatus } from "./staged-status";
 import { generate } from "./ai-client";
 import { handleDmMessage } from "./dm-commands";
-import { isPublicChannel, publicChannelIds } from "./history-ingest";
+import { isPublicChannel, publicChannelIds, type HistoryIngestBuffer } from "./history-ingest";
 import { resolveUiLanguageBounded } from "./language";
 import { messages, stagedMilestones } from "./i18n";
 
@@ -80,6 +80,8 @@ export interface Runtime {
   soulConfirms: SoulConfirmRegistry;
   adminConfirms?: AdminConfirmRegistry;
   threadSessions: ThreadSessions;
+  /** Where posted replies are reported for the history index (ADR-017); absent in tests that do not need it. */
+  historyIngest?: Pick<HistoryIngestBuffer, "linkBotReply">;
 }
 
 /**
@@ -996,7 +998,7 @@ async function postReplyResult(result: CompletedResult, ctx: PostContext): Promi
       attachmentNotice: messages(ctx.language).generation.longReplyAttachment,
     })
     .then(
-      () => {
+      async (posted) => {
         console.log(
           JSON.stringify({
             event: "reply_sent",
@@ -1004,6 +1006,13 @@ async function postReplyResult(result: CompletedResult, ctx: PostContext): Promi
             length: replyLength,
           }),
         );
+        if (ctx.runtime.env.contextAssembly === true && ctx.request.scopeId !== "dm") {
+          await ctx.runtime.historyIngest?.linkBotReply(
+            ctx.request.scopeId,
+            messageId,
+            posted.map((message) => message.id),
+          );
+        }
       },
       (error: unknown) => {
         console.log(

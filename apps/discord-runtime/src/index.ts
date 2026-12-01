@@ -60,6 +60,7 @@ async function main(): Promise<void> {
     token: env.internalApiToken,
     botId: () => client.user?.id ?? env.discordApplicationId,
   });
+  runtime.historyIngest = historyIngest;
 
   client.once("ready", () => {
     console.log(

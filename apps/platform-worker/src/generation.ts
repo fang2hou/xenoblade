@@ -58,6 +58,7 @@ import {
   SAFETY_SYSTEM,
   formatSourcesBlock,
 } from "./prompt";
+import { recordBotTurn } from "./history-index";
 import { createFirstPartyTools } from "./tools";
 import {
   extractAdminOperations,
@@ -89,6 +90,41 @@ function formatGuildMemoryBlock(memories: readonly GuildMemory[]): string {
     "What this server asked you to remember (shared knowledge for everyone here; weave in naturally; never list or cite this):",
     ...lines,
   ].join("\n");
+}
+
+/**
+ * Store a completed reply as a bot turn in the history index (ADR-017), under
+ * the gates of any stored message: the guild's flag is on, the guild is not
+ * the DM scope, the channel passed the generation gate and is public right
+ * now. Best-effort: a failure costs the index a row, never the reply.
+ */
+async function safeRecordBotTurn(
+  env: Env,
+  req: GenerationRequest,
+  channelAllowed: boolean,
+  reply: string,
+): Promise<void> {
+  if (req.scopeId === DM_SCOPE || !channelAllowed) return;
+  if (!contextAssemblyEnabled(env.CONTEXT_ASSEMBLY, req.scopeId)) return;
+  if (req.publicChannelIds?.includes(req.channelId) !== true) return;
+  try {
+    await recordBotTurn(env.DB, {
+      guildId: req.scopeId,
+      channelId: req.channelId,
+      parentChannelId: req.parentChannelId ?? null,
+      triggerMessageId: req.messageId,
+      reply,
+      now: Date.now(),
+    });
+  } catch (error) {
+    console.log(
+      JSON.stringify({
+        event: "bot_turn_record_error",
+        messageId: req.messageId,
+        error: error instanceof Error ? error.name : typeof error,
+      }),
+    );
+  }
 }
 
 async function safeFinish(db: D1Database, reservationId: number): Promise<void> {
@@ -853,6 +889,10 @@ async function runGenerationPipeline(
             storedAt,
           ),
     );
+  }
+
+  if (askPrompt === undefined && !adminSession) {
+    await safeRecordBotTurn(env, req, runtime.channelAllowed, finalReply);
   }
 
   console.log(

@@ -1553,3 +1553,44 @@ describe("context assembly (ADR-017)", () => {
     expect(sent.history[0]?.authorName).toBe(sent.userDisplayName);
   });
 });
+
+describe("reporting a posted reply for the history index (ADR-017)", () => {
+  function withLinks(contextAssembly: boolean) {
+    const test = setup();
+    const linkBotReply = vi.fn<
+      (guildId: string, trigger: string, ids: readonly string[]) => Promise<void>
+    >(async () => undefined);
+    const runtime: Runtime = {
+      ...test.runtime,
+      env: { ...env, contextAssembly },
+      historyIngest: { linkBotReply },
+    };
+    return { ...test, runtime, linkBotReply };
+  }
+
+  it("tells the index which messages the reply became", async () => {
+    const test = withLinks(true);
+    const parent = fakeChannel("text");
+    await handleMessageCreate(
+      fakeSummon({ channel: parent, mentionsBot: true }),
+      test.client,
+      test.runtime,
+    );
+    await test.tasks[0]?.run();
+    expect(test.linkBotReply).toHaveBeenCalledTimes(1);
+    expect(test.linkBotReply.mock.calls[0]?.slice(0, 2)).toEqual([GUILD, "m1"]);
+    expect(test.linkBotReply.mock.calls[0]?.[2]).toHaveLength(1);
+  });
+
+  it("reports nothing while the flag is off", async () => {
+    const test = withLinks(false);
+    const parent = fakeChannel("text");
+    await handleMessageCreate(
+      fakeSummon({ channel: parent, mentionsBot: true }),
+      test.client,
+      test.runtime,
+    );
+    await test.tasks[0]?.run();
+    expect(test.linkBotReply).not.toHaveBeenCalled();
+  });
+});

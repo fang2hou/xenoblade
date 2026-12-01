@@ -1,4 +1,8 @@
-import type { IndexedMessageUpsert, MessageIngestResponse } from "@xenoblade/contracts";
+import type {
+  BotReplyLink,
+  IndexedMessageUpsert,
+  MessageIngestResponse,
+} from "@xenoblade/contracts";
 
 import { DM_SCOPE, getRuntimeConfig } from "./db";
 import { isRecord } from "./guards";
@@ -144,6 +148,8 @@ export function buildFtsQuery(rawQuery: string): string | null {
 
 interface IngestRequest {
   guildId: string;
+  /** Bot turns and the Discord messages they were posted as. */
+  botReplies: BotReplyLink[];
   /** Valid upserts, one per message id — the latest of a repeated id. */
   upserts: IndexedMessageUpsert[];
   deletes: Set<string>;
@@ -197,6 +203,72 @@ function parseUpsert(value: unknown, now: number): IndexedMessageUpsert | null {
   };
 }
 
+/** What a stored bot turn is shown as an author. */
+const BOT_TURN_AUTHOR_ID = "xenoblade";
+const BOT_TURN_AUTHOR_NAME = "Xenoblade";
+
+/** A completed reply, as the generation knows it. */
+export interface BotTurn {
+  guildId: string;
+  channelId: string;
+  parentChannelId: string | null;
+  /** The message the reply answers. */
+  triggerMessageId: string;
+  reply: string;
+  now: number;
+}
+
+/**
+ * Store a completed reply in the index (ADR-017): whole, under a synthetic id
+ * per prompt, linked to its prompt. The caller has already applied every gate
+ * a stored message passes — guild enabled, channel allowed and public, never a
+ * DM or an admin session. Idempotent per prompt; false when nothing is stored.
+ */
+export async function recordBotTurn(db: D1Database, turn: BotTurn): Promise<boolean> {
+  if (turn.guildId === DM_SCOPE) return false;
+  const text = Array.from(turn.reply.trim()).slice(0, MAX_CONTENT_CHARS).join("");
+  if (text === "") return false;
+  await db.batch(
+    upsertStatements(
+      db,
+      turn.guildId,
+      {
+        messageId: botTurnMessageId(turn.triggerMessageId),
+        channelId: turn.channelId,
+        parentChannelId: turn.parentChannelId,
+        authorId: BOT_TURN_AUTHOR_ID,
+        authorName: BOT_TURN_AUTHOR_NAME,
+        isBot: true,
+        content: text,
+        replyToId: turn.triggerMessageId,
+        createdAt: turn.now,
+        updatedAt: turn.now,
+      },
+      "bot_turn",
+    ),
+  );
+  return true;
+}
+
+/** Most bot turns one request may link, and message ids per turn. */
+const MAX_BOT_REPLY_LINKS = 20;
+const MAX_REPLY_MESSAGES = 10;
+
+/** The links of a request, none when it has none; null when they are malformed. */
+function parseBotReplies(value: unknown): BotReplyLink[] | null {
+  if (value == null) return [];
+  if (!Array.isArray(value) || value.length > MAX_BOT_REPLY_LINKS) return null;
+  const links: BotReplyLink[] = [];
+  for (const link of value) {
+    if (!isRecord(link) || !isId(link.triggerMessageId)) return null;
+    const ids = link.replyMessageIds;
+    if (!Array.isArray(ids) || ids.length === 0 || ids.length > MAX_REPLY_MESSAGES) return null;
+    if (!ids.every(isId)) return null;
+    links.push({ triggerMessageId: link.triggerMessageId, replyMessageIds: ids });
+  }
+  return links;
+}
+
 /** The request's guild, upserts, and deletes, or null when the payload is invalid. */
 function parseIngestRequest(req: unknown, now: number): IngestRequest | null {
   if (!isRecord(req) || !isId(req.guildId) || req.guildId === DM_SCOPE) return null;
@@ -219,7 +291,9 @@ function parseIngestRequest(req: unknown, now: number): IngestRequest | null {
     if (isId(value)) deletes.add(value);
     else rejected += 1;
   }
-  return { guildId: req.guildId, upserts: [...latest.values()], deletes, rejected };
+  const botReplies = parseBotReplies(req.botReplies);
+  if (botReplies === null) return null;
+  return { guildId: req.guildId, botReplies, upserts: [...latest.values()], deletes, rejected };
 }
 
 /**
@@ -232,8 +306,8 @@ const OWNED_ROW = "(SELECT id FROM guild_messages WHERE guild_id = ?1 AND messag
 const UPSERT_MESSAGE = `
   INSERT INTO guild_messages
     (message_id, guild_id, channel_id, parent_channel_id, author_id, author_name,
-     is_bot, content, reply_to_id, created_at, updated_at)
-  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+     is_bot, content, reply_to_id, created_at, updated_at, kind)
+  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
   ON CONFLICT(message_id) DO UPDATE SET
     channel_id = excluded.channel_id,
     parent_channel_id = excluded.parent_channel_id,
@@ -255,6 +329,7 @@ function upsertStatements(
   db: D1Database,
   guildId: string,
   message: IndexedMessageUpsert,
+  kind: "message" | "bot_turn" = "message",
 ): D1PreparedStatement[] {
   return [
     db
@@ -271,6 +346,7 @@ function upsertStatements(
         message.replyToId,
         message.createdAt,
         message.updatedAt,
+        kind,
       ),
     db
       .prepare(`DELETE FROM guild_messages_fts WHERE rowid = ${OWNED_ROW}`)
@@ -303,6 +379,69 @@ function deleteStatements(db: D1Database, guildId: string, messageIds: readonly 
       .prepare(`DELETE FROM guild_messages WHERE id IN ${OWNED_ROWS}`)
       .bind(guildId, JSON.stringify(messageIds)),
   ];
+}
+
+/** The id a bot turn is stored under: one per prompt it answered. */
+export function botTurnMessageId(triggerMessageId: string): string {
+  return `bot-turn:${triggerMessageId}`;
+}
+
+/** The stored bot turns of a guild one of whose reply messages is in the ids bound as `?2`. */
+const BOT_TURNS_POSTED_AS =
+  "(SELECT id FROM guild_messages WHERE guild_id = ?1 AND kind = 'bot_turn' AND EXISTS (SELECT 1 FROM json_each(reply_message_ids_json) WHERE value IN (SELECT value FROM json_each(?2))))";
+
+/** Remove the bot turns a deleted reply message belonged to. */
+function deleteBotTurnStatements(db: D1Database, guildId: string, messageIds: readonly string[]) {
+  const ids = JSON.stringify(messageIds);
+  return [
+    db
+      .prepare(
+        `DELETE FROM guild_messages_fts WHERE guild_id = ?1 AND rowid IN ${BOT_TURNS_POSTED_AS}`,
+      )
+      .bind(guildId, ids),
+    db.prepare(`DELETE FROM guild_messages WHERE id IN ${BOT_TURNS_POSTED_AS}`).bind(guildId, ids),
+  ];
+}
+
+/**
+ * Record which messages a stored bot turn was posted as, and drop any plain
+ * rows the gateway already indexed for them: the turn holds that text whole.
+ * Nothing changes for a prompt without a stored turn.
+ */
+function linkBotReplyStatements(db: D1Database, guildId: string, link: BotReplyLink) {
+  const turnId = botTurnMessageId(link.triggerMessageId);
+  const ids = JSON.stringify(link.replyMessageIds);
+  const echoes = `(SELECT id FROM guild_messages WHERE guild_id = ?1 AND kind = 'message' AND message_id IN (SELECT value FROM json_each(?3)) AND EXISTS (SELECT 1 FROM guild_messages WHERE guild_id = ?1 AND message_id = ?2 AND kind = 'bot_turn'))`;
+  return [
+    db
+      .prepare(`DELETE FROM guild_messages_fts WHERE guild_id = ?1 AND rowid IN ${echoes}`)
+      .bind(guildId, turnId, ids),
+    db.prepare(`DELETE FROM guild_messages WHERE id IN ${echoes}`).bind(guildId, turnId, ids),
+    db
+      .prepare(
+        `UPDATE guild_messages SET reply_message_ids_json = ?3
+         WHERE guild_id = ?1 AND message_id = ?2 AND kind = 'bot_turn'`,
+      )
+      .bind(guildId, turnId, ids),
+  ];
+}
+
+/** Which of these message ids are messages a stored bot turn was posted as. */
+async function postedAsBotTurn(
+  db: D1Database,
+  guildId: string,
+  messageIds: readonly string[],
+): Promise<Set<string>> {
+  if (messageIds.length === 0) return new Set();
+  const { results } = await db
+    .prepare(
+      `SELECT DISTINCT j.value AS id FROM guild_messages AS t, json_each(t.reply_message_ids_json) AS j
+       WHERE t.guild_id = ?1 AND t.kind = 'bot_turn'
+         AND j.value IN (SELECT value FROM json_each(?2))`,
+    )
+    .bind(guildId, JSON.stringify(messageIds))
+    .all<{ id: string }>();
+  return new Set((results ?? []).map((row) => row.id));
 }
 
 /** A guild's oldest expired messages, at most {@link PRUNE_BATCH_SIZE} of them. */
@@ -359,7 +498,7 @@ export async function handleMessageIngest(
   const startedAt = Date.now();
   const request = parseIngestRequest(req, now);
   if (request === null) return { status: "error", code: "invalid_body" };
-  const { guildId, upserts, deletes, rejected } = request;
+  const { guildId, upserts, deletes, rejected, botReplies } = request;
 
   try {
     // One config read per distinct channel decides whether its messages are
@@ -384,8 +523,19 @@ export async function handleMessageIngest(
       if (allowed) stored.push(upsert);
     }
 
+    if (botReplies.length > 0) {
+      await db.batch(botReplies.flatMap((link) => linkBotReplyStatements(db, guildId, link)));
+    }
+    // The gateway's echo of a posted bot turn is already held, whole, by the turn.
+    const echoes = await postedAsBotTurn(
+      db,
+      guildId,
+      stored.filter((upsert) => upsert.isBot).map((upsert) => upsert.messageId),
+    );
+    const indexed = echoes.size === 0 ? stored : stored.filter((u) => !echoes.has(u.messageId));
+
     let upserted = 0;
-    for (const batch of chunks(stored, UPSERTS_PER_BATCH)) {
+    for (const batch of chunks(indexed, UPSERTS_PER_BATCH)) {
       const results = await db.batch(
         batch.flatMap((message) => upsertStatements(db, guildId, message)),
       );
@@ -395,7 +545,13 @@ export async function handleMessageIngest(
       }
     }
 
-    const removals = deletes.size > 0 ? deleteStatements(db, guildId, [...deletes]) : [];
+    const removals =
+      deletes.size > 0
+        ? [
+            ...deleteBotTurnStatements(db, guildId, [...deletes]),
+            ...deleteStatements(db, guildId, [...deletes]),
+          ]
+        : [];
     const outcomes = await db.batch([...removals, ...pruneStatements(db, guildId, now)]);
     const pruned = changes(outcomes[removals.length + 1]);
 
@@ -407,7 +563,7 @@ export async function handleMessageIngest(
         upserted,
         deleted: deletes.size,
         skipped: upserts.length - stored.length,
-        rejected: rejected + stored.length - upserted,
+        rejected: rejected + indexed.length - upserted,
         pruned,
         durationMs: Date.now() - startedAt,
       }),
@@ -417,7 +573,7 @@ export async function handleMessageIngest(
       upserted,
       deleted: deletes.size,
       skipped: upserts.length - stored.length,
-      rejected: rejected + stored.length - upserted,
+      rejected: rejected + indexed.length - upserted,
       pruned,
     };
   } catch (error) {

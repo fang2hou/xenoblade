@@ -832,3 +832,32 @@ describe("robustness", () => {
     expect(allUpserts(requests).map((m) => m.messageId)).toEqual([numberedId(2)]);
   });
 });
+
+describe("linking a posted bot reply", () => {
+  it("sends the reply's message ids at once, apart from the buffered changes", async () => {
+    const h = start();
+    await h.buffer.linkBotReply(G1, "t1", ["r1", "r2"]);
+    expect(h.requests).toEqual([
+      {
+        guildId: G1,
+        upserts: [],
+        deletes: [],
+        botReplies: [{ triggerMessageId: "t1", replyMessageIds: ["r1", "r2"] }],
+      },
+    ]);
+  });
+
+  it("sends at most ten ids, nothing for none, and swallows a delivery failure", async () => {
+    const h = start();
+    await h.buffer.linkBotReply(G1, "t1", []);
+    expect(h.requests).toEqual([]);
+    await h.buffer.linkBotReply(
+      G1,
+      "t1",
+      Array.from({ length: 12 }, (_, i) => `r${i}`),
+    );
+    expect(h.requests[0]?.botReplies?.[0]?.replyMessageIds).toHaveLength(10);
+    h.behaviour.fail = true;
+    await expect(h.buffer.linkBotReply(G1, "t2", ["r"])).resolves.toBeUndefined();
+  });
+});

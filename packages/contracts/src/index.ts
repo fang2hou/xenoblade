@@ -611,6 +611,20 @@ export interface MessageIngestRequest {
   guildId: string;
   upserts: IndexedMessageUpsert[];
   deletes: string[];
+  /**
+   * The Discord messages a stored bot turn was posted as (ADR-017), reported
+   * after posting. They keep the chunks' gateway echo out of the index and let
+   * a deleted chunk remove the turn. A link for a turn the Worker did not
+   * store changes nothing.
+   */
+  botReplies?: BotReplyLink[];
+}
+
+/** One generation's reply as posted: the prompt it answered and the messages it became. */
+export interface BotReplyLink {
+  triggerMessageId: string;
+  /** At most 10 message ids, head chunk first. */
+  replyMessageIds: string[];
 }
 
 export type MessageIngestResponse =
