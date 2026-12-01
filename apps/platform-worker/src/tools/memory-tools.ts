@@ -1,5 +1,5 @@
-import { jsonSchema, tool } from "ai";
 import type { ToolSet } from "ai";
+import { z } from "zod";
 
 import type {
   GuildMemoryCategory,
@@ -17,6 +17,7 @@ import {
   type MemorySaveOutcome,
 } from "../db";
 import { normalizeMemoryKey, normalizeMemoryValue } from "../memory";
+import { defineTool } from "./define";
 
 /** What one memory tool may act on: the generation's user and scope. */
 export interface MemoryToolContext {
@@ -34,15 +35,6 @@ export interface MemoryEntry {
   key: string;
   value: string;
 }
-
-type ListInput = { scope?: "user" | "guild" | "all" };
-type SaveInput = {
-  scope: "user" | "guild";
-  key: string;
-  value: string;
-  category?: GuildMemoryCategory;
-};
-type DeleteInput = { scope: "user" | "guild"; key: string; category?: GuildMemoryCategory };
 
 export type MemoryListOutput =
   | { status: "ok"; memories: MemoryEntry[] }
@@ -72,48 +64,8 @@ export type MemoryDeleteOutput =
  * A model does not have to honor the input schema, so every tool checks its
  * arguments before acting; a call that does not match changes nothing.
  */
-const INVALID_INPUT = { status: "error", code: "invalid_input" } as const;
-
-function isWriteScope(value: unknown): value is "user" | "guild" {
-  return value === "user" || value === "guild";
-}
-
-function isListScope(value: unknown): value is ListInput["scope"] {
-  return value === undefined || isWriteScope(value) || value === "all";
-}
-
-function isOptionalCategory(value: unknown): value is GuildMemoryCategory | undefined {
-  return value === undefined || value === "fact" || value === "preference";
-}
-
-function isListInput(value: unknown): value is ListInput {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
-  return "scope" in value ? isListScope(value.scope) : true;
-}
-
-function isSaveInput(value: unknown): value is SaveInput {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
-  return (
-    "scope" in value &&
-    isWriteScope(value.scope) &&
-    "key" in value &&
-    typeof value.key === "string" &&
-    "value" in value &&
-    typeof value.value === "string" &&
-    ("category" in value ? isOptionalCategory(value.category) : true)
-  );
-}
-
-function isDeleteInput(value: unknown): value is DeleteInput {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
-  return (
-    "scope" in value &&
-    isWriteScope(value.scope) &&
-    "key" in value &&
-    typeof value.key === "string" &&
-    ("category" in value ? isOptionalCategory(value.category) : true)
-  );
-}
+const writeScope = z.enum(["user", "guild"]);
+const memoryCategory = z.enum(["fact", "preference"]);
 
 /**
  * Create the memory tools.
@@ -132,23 +84,19 @@ export function createMemoryTools(context: MemoryToolContext): ToolSet {
   const { db, userId, scopeId } = context;
 
   return {
-    memory_list: tool({
+    memory_list: defineTool({
+      name: "memory_list",
       description:
         "List stored memory. `user` is the triggering user's own personal memory and `guild` is the current server's shared memory (refused in DMs); omit `scope` or pass `all` to list both. " +
         "Returns { status: 'ok', memories: [{ scope, category, key, value }] }. Use it to find the exact key before updating or deleting an entry.",
-      inputSchema: jsonSchema<ListInput>({
-        type: "object",
-        properties: {
-          scope: {
-            type: "string",
-            enum: ["user", "guild", "all"],
-            description: "Which memory to list. Defaults to all.",
-          },
-        },
-        additionalProperties: false,
+      input: z.object({
+        scope: z
+          .enum(["user", "guild", "all"])
+          .optional()
+          .describe("Which memory to list. Defaults to all."),
       }),
-      execute: async (args: unknown): Promise<MemoryListOutput> => {
-        if (!isListInput(args)) return INVALID_INPUT;
+      fail: (): MemoryListOutput => ({ status: "error", code: "invalid_input" }),
+      execute: async (args): Promise<MemoryListOutput> => {
         const scope = args.scope ?? "all";
         if (scope === "guild" && scopeId === DM_SCOPE) {
           return { status: "rejected", reason: "dm_not_allowed" };
@@ -178,41 +126,35 @@ export function createMemoryTools(context: MemoryToolContext): ToolSet {
       },
     }),
 
-    memory_save: tool({
+    memory_save: defineTool({
+      name: "memory_save",
       description:
         "Save one memory entry: `key` is its stable label (reuse an existing key from memory_list to update that entry), `value` its content as one concise sentence in the user's language, `category` 'fact' (default) or 'preference'. " +
         `\`scope: 'user'\` saves to the triggering user's own personal memory, at once — only when they explicitly asked you to remember or update something about themselves. The result is final: { status: 'saved', ... } means it is stored now, and { status: 'error', code } means nothing changed (\`memory_full\`: their ${MAX_USER_MEMORY_ENTRIES}-entry limit is reached, so ask them to remove an entry first). ` +
         "`scope: 'guild'` proposes an entry for the current server's shared memory — only when the triggering user explicitly asked you to remember something for this server. It never saves by itself: a confirmation card with 是 / 不是 buttons follows your reply, and the entry is stored only after the user clicks 是. Never claim it is saved before that. Refused in DMs.",
-      inputSchema: jsonSchema<SaveInput>({
-        type: "object",
-        properties: {
-          scope: {
-            type: "string",
-            enum: ["user", "guild"],
-            description:
-              "'user' for the triggering user's own memory; 'guild' for this server's shared memory.",
-          },
-          key: {
-            type: "string",
-            description:
-              "Short stable label for the entry (e.g. 'favorite language', 'pet', 'release day'). Reuse the key shown in memory_list to update it.",
-          },
-          value: {
-            type: "string",
-            description: "The content as one concise sentence, written in the user's language.",
-          },
-          category: {
-            type: "string",
-            enum: ["fact", "preference"],
-            description:
-              "fact = something that is true; preference = how you should behave. Defaults to fact.",
-          },
-        },
-        required: ["scope", "key", "value"],
-        additionalProperties: false,
+      input: z.object({
+        scope: writeScope.describe(
+          "'user' for the triggering user's own memory; 'guild' for this server's shared memory.",
+        ),
+        key: z
+          .string()
+          .describe(
+            "Short stable label for the entry (e.g. 'favorite language', 'pet', 'release day'). Reuse the key shown in memory_list to update it.",
+          ),
+        value: z
+          .string()
+          .describe("The content as one concise sentence, written in the user's language."),
+        category: memoryCategory
+          .optional()
+          .describe(
+            "fact = something that is true; preference = how you should behave. Defaults to fact.",
+          ),
       }),
-      execute: async (args: unknown): Promise<MemorySaveOutput> => {
-        if (!isSaveInput(args)) return INVALID_INPUT;
+      fail: (code): MemorySaveOutput => ({
+        status: "error",
+        code: code === "invalid_input" ? "invalid_input" : "memory_save_failed",
+      }),
+      execute: async (args): Promise<MemorySaveOutput> => {
         const { scope, key, value, category } = args;
         const saveCategory = category ?? "fact";
         if (scope === "guild") {
@@ -247,7 +189,13 @@ export function createMemoryTools(context: MemoryToolContext): ToolSet {
             value: normalizedValue,
           });
         } catch (error) {
-          console.log(JSON.stringify({ event: "memory_save_error", scope, error: String(error) }));
+          console.log(
+            JSON.stringify({
+              event: "memory_save_error",
+              scope,
+              error: error instanceof Error ? error.name : typeof error,
+            }),
+          );
           return { status: "error", code: "memory_save_failed" };
         }
         if (outcome === "memory_full") return { status: "error", code: "memory_full" };
@@ -261,36 +209,28 @@ export function createMemoryTools(context: MemoryToolContext): ToolSet {
       },
     }),
 
-    memory_delete: tool({
+    memory_delete: defineTool({
+      name: "memory_delete",
       description:
         "Delete memory entries by their exact `key` (see memory_list), optionally restricted to one `category` ('fact' or 'preference'); without `category` the key is removed from both. " +
         "`scope: 'user'` deletes from the triggering user's own personal memory, at once — only when they explicitly asked you to forget something about themselves. The result is final: { status: 'deleted', deletedCount } means the entries are gone, { status: 'not_found' } means no entry had that key. " +
         "`scope: 'guild'` proposes deleting from the current server's shared memory. It never deletes by itself: a confirmation card with 是 / 不是 buttons follows your reply, and the entries are removed only after the user clicks 是. Refused in DMs.",
-      inputSchema: jsonSchema<DeleteInput>({
-        type: "object",
-        properties: {
-          scope: {
-            type: "string",
-            enum: ["user", "guild"],
-            description:
-              "'user' for the triggering user's own memory; 'guild' for this server's shared memory.",
-          },
-          key: {
-            type: "string",
-            description:
-              "The key of the entry to remove, as shown in memory_list. Omit category to remove the key from both.",
-          },
-          category: {
-            type: "string",
-            enum: ["fact", "preference"],
-            description: "Restrict the deletion to one category.",
-          },
-        },
-        required: ["scope", "key"],
-        additionalProperties: false,
+      input: z.object({
+        scope: writeScope.describe(
+          "'user' for the triggering user's own memory; 'guild' for this server's shared memory.",
+        ),
+        key: z
+          .string()
+          .describe(
+            "The key of the entry to remove, as shown in memory_list. Omit category to remove the key from both.",
+          ),
+        category: memoryCategory.optional().describe("Restrict the deletion to one category."),
       }),
-      execute: async (args: unknown): Promise<MemoryDeleteOutput> => {
-        if (!isDeleteInput(args)) return INVALID_INPUT;
+      fail: (code): MemoryDeleteOutput => ({
+        status: "error",
+        code: code === "invalid_input" ? "invalid_input" : "memory_delete_failed",
+      }),
+      execute: async (args): Promise<MemoryDeleteOutput> => {
         const { scope, key, category } = args;
         const normalizedKey = normalizeMemoryKey(key);
         if (scope === "guild") {
@@ -320,7 +260,11 @@ export function createMemoryTools(context: MemoryToolContext): ToolSet {
           });
         } catch (error) {
           console.log(
-            JSON.stringify({ event: "memory_delete_error", scope, error: String(error) }),
+            JSON.stringify({
+              event: "memory_delete_error",
+              scope,
+              error: error instanceof Error ? error.name : typeof error,
+            }),
           );
           return { status: "error", code: "memory_delete_failed" };
         }

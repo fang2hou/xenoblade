@@ -6,9 +6,16 @@
  * to it as an optional analytical aid. Fallback models (DeepSeek) rely on
  * this tool entirely for image understanding.
  */
-import { generateText, jsonSchema, tool } from "ai";
+import { generateText } from "ai";
 import type { ToolSet } from "ai";
 import { createModel, getModelChain, resolveMaxOutputTokens, runChain } from "@xenoblade/ai";
+import { z } from "zod";
+
+import { defineTool } from "./define";
+
+type VisionOutput =
+  | { description: string; error?: undefined }
+  | { description: null; error: string };
 
 /** Output token budget for `vision_describe` (includes thinking tokens on reasoning vision models). */
 const VISION_MAX_OUTPUT_TOKENS = 20_480;
@@ -18,27 +25,25 @@ const VISION_DEADLINE_MS = 30_000;
 
 export function createVisionTool(env: Env): ToolSet {
   return {
-    vision_describe: tool({
+    vision_describe: defineTool({
+      name: "vision_describe",
       description:
         "Describe or analyze an image from a URL. " +
         "Use this when a message contains an image you cannot see directly, " +
         "or when you need detailed visual analysis. " +
         "Returns a text description of the image content.",
-      inputSchema: jsonSchema<{ url: string; question?: string }>({
-        type: "object",
-        properties: {
-          url: {
-            type: "string",
-            description: "The image URL to analyze",
-          },
-          question: {
-            type: "string",
-            description: "Specific question about the image (default: describe everything you see)",
-          },
-        },
-        required: ["url"],
+      input: z.object({
+        url: z.string().describe("The image URL to analyze"),
+        question: z
+          .string()
+          .optional()
+          .describe("Specific question about the image (default: describe everything you see)"),
       }),
-      execute: async ({ url, question }) => {
+      fail: (code): VisionOutput => ({
+        description: null,
+        error: code === "invalid_input" ? "invalid_input" : "vision_failed",
+      }),
+      execute: async ({ url, question }): Promise<VisionOutput> => {
         const started = Date.now();
         try {
           const { value: result } = await runChain({
@@ -64,31 +69,17 @@ export function createVisionTool(env: Env): ToolSet {
                   },
                 ],
                 maxOutputTokens: resolveMaxOutputTokens(config, VISION_MAX_OUTPUT_TOKENS),
-                maxRetries: 0,
+                maxRetries: 1,
                 timeout: remainingMs,
               }),
           });
-
-          console.log(
-            JSON.stringify({
-              event: "vision_call",
-              url: url.slice(0, 80),
-              durationMs: Date.now() - started,
-              replyLength: result.text.length,
-            }),
-          );
-
           return { description: result.text };
         } catch (error) {
-          console.log(
-            JSON.stringify({
-              event: "vision_error",
-              url: url.slice(0, 80),
-              error: String(error),
-              durationMs: Date.now() - started,
-            }),
-          );
-          return { description: null, error: String(error) };
+          // The error text can quote the image URL or provider output: name only.
+          return {
+            description: null,
+            error: error instanceof Error ? error.name : "vision_failed",
+          };
         }
       },
     }),

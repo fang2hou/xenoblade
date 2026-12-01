@@ -14,7 +14,8 @@
     "@ai-sdk/mcp": "^2.0.30",
     "@xenoblade/ai": "workspace:*",
     "@xenoblade/contracts": "workspace:*",
-    "ai": "7.0.55"
+    "ai": "7.0.55",
+    "zod": "4.4.3"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "5.20260804.1",

@@ -29,7 +29,7 @@ beforeEach(() => {
   });
 });
 
-const options = { toolCallId: "t1", messages: [], context: undefined };
+const options = { toolCallId: "t1", messages: [], context: {} };
 
 function reply(text: string): Ai.GenerateTextResult<Ai.ToolSet, never, never> {
   return { text } as unknown as Ai.GenerateTextResult<Ai.ToolSet, never, never>;

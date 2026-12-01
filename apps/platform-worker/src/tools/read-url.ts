@@ -1,8 +1,11 @@
-import { generateText, jsonSchema, tool } from "ai";
+import { generateText } from "ai";
 import type { Tool } from "ai";
 
 import { createModel, getModelChain, resolveMaxOutputTokens, runChain } from "@xenoblade/ai";
 
+import { z } from "zod";
+
+import { defineTool } from "./define";
 import { isUrlSafe } from "./ssrf";
 
 /** Content longer than this is compressed via the summarization model. */
@@ -49,27 +52,39 @@ function stripHtml(html: string): string {
  * SSRF-unsafe URLs are rejected before any network call. All failures return a
  * structured error — the tool never throws.
  */
+interface ReadUrlOutput {
+  content: string | null;
+  sourceUrl?: string;
+  originalLength?: number;
+  compressed?: boolean;
+  error?: string;
+}
+
+/** The host of a URL for logs: a full URL can carry a private path or token. */
+function hostOf(url: string): string {
+  try {
+    return new URL(url).host;
+  } catch {
+    return "invalid";
+  }
+}
+
 /** Total budget for compressing one page across the summarization chain. */
 const READ_URL_COMPRESS_DEADLINE_MS = 30_000;
 
 export function createReadUrlTool(env: Env): Tool {
-  return tool({
+  return defineTool({
+    name: "read_url",
     description:
       "Read the text content of a web page at a given URL. " +
       "Use this to get details from a specific page found via web_search. " +
       "Long pages are automatically summarized to key facts.",
-    inputSchema: jsonSchema<{ url: string }>({
-      type: "object",
-      properties: {
-        url: {
-          type: "string",
-          description: "The full HTTP(S) URL to read.",
-        },
-      },
-      required: ["url"],
-      additionalProperties: false,
+    input: z.object({ url: z.string().describe("The full HTTP(S) URL to read.") }),
+    fail: (code): ReadUrlOutput => ({
+      content: null,
+      error: code === "invalid_input" ? "invalid_input" : "read_failed",
     }),
-    execute: async ({ url }) => {
+    execute: async ({ url }): Promise<ReadUrlOutput> => {
       // SSRF gate — reject before any network call.
       if (!isUrlSafe(url)) {
         return { content: null, error: "blocked" };
@@ -94,7 +109,13 @@ export function createReadUrlTool(env: Env): Tool {
         }
         raw = stripHtml(await response.text());
       } catch (error) {
-        console.log(JSON.stringify({ event: "read_url_fetch_error", url, error: String(error) }));
+        console.log(
+          JSON.stringify({
+            event: "read_url_fetch_error",
+            host: hostOf(url),
+            error: error instanceof Error ? error.name : typeof error,
+          }),
+        );
         return {
           content: null,
           sourceUrl: url,
@@ -139,8 +160,8 @@ export function createReadUrlTool(env: Env): Tool {
           console.log(
             JSON.stringify({
               event: "read_url_compress_error",
-              url,
-              error: String(error),
+              host: hostOf(url),
+              error: error instanceof Error ? error.name : typeof error,
             }),
           );
           // Fall through — return raw truncated content.

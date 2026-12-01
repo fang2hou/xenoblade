@@ -133,7 +133,7 @@ async function connectServer(
         event: "mcp_connect_failed",
         server: config.name,
         timedOut: signal.aborted,
-        error: String(error),
+        error: error instanceof Error ? error.name : typeof error,
         durationMs: Date.now() - started,
       }),
     );

@@ -1,32 +1,40 @@
-import { jsonSchema, tool } from "ai";
 import type { ToolSet } from "ai";
+import { z } from "zod";
+
+import { defineTool } from "./define";
 
 // ── Brave API response shapes ─────────────────────────────────────────────
 
-interface BraveSearchResult {
-  title?: string;
-  url?: string;
-  description?: string;
-}
+// Every field is optional: Brave may omit any of them, so any object parses.
+const braveSearchResponse = z.object({
+  web: z
+    .object({
+      results: z
+        .array(
+          z.object({
+            title: z.string().optional(),
+            url: z.string().optional(),
+            description: z.string().optional(),
+          }),
+        )
+        .optional(),
+    })
+    .optional(),
+});
 
-interface BraveSearchResponse {
-  web?: {
-    results?: BraveSearchResult[];
-  };
-}
+const braveAnswerResponse = z.object({
+  choices: z
+    .array(z.object({ message: z.object({ content: z.string().optional() }).optional() }))
+    .optional(),
+});
 
-interface BraveAnswerResponse {
-  choices?: Array<{ message?: { content?: string } }>;
-}
+const queryInput = (description: string) => z.object({ query: z.string().describe(description) });
 
-// All response fields are optional, so any non-null object is a valid instance.
-function isBraveSearchResponse(v: unknown): v is BraveSearchResponse {
-  return v !== null && typeof v === "object";
-}
+type SearchOutput =
+  | { results: Array<{ title: string; url: string; description: string }>; error?: string }
+  | { results: never[]; error: string };
 
-function isBraveAnswerResponse(v: unknown): v is BraveAnswerResponse {
-  return v !== null && typeof v === "object";
-}
+type AnswerOutput = { answer: string | null; error?: string };
 
 // ── Tool factory ───────────────────────────────────────────────────────────
 
@@ -44,53 +52,44 @@ export function createSearchTools(env: Env): ToolSet {
      * Search the web and return the top 5 results with title, URL, and a
      * short description.
      */
-    web_search: tool({
+    web_search: defineTool({
+      name: "web_search",
       description:
         "Search the web for current information, recent events, or facts you are unsure about. " +
         "Returns titles, URLs, and short descriptions for the top results.",
-      inputSchema: jsonSchema<{ query: string }>({
-        type: "object",
-        properties: {
-          query: {
-            type: "string",
-            description: "The search query (be concise and specific).",
-          },
-        },
-        required: ["query"],
-        additionalProperties: false,
+      input: queryInput("The search query (be concise and specific)."),
+      fail: (code): SearchOutput => ({
+        results: [],
+        error: code === "invalid_input" ? "invalid_input" : "Search request failed",
       }),
-      execute: async ({ query }) => {
+      execute: async ({ query }): Promise<SearchOutput> => {
         const url =
           "https://api.search.brave.com/res/v1/web/search" +
           `?q=${encodeURIComponent(query)}&count=5`;
 
-        try {
-          const response = await fetch(url, {
-            headers: {
-              Accept: "application/json",
-              "X-Subscription-Token": env.BRAVE_SEARCH_API_KEY,
-            },
-            signal: AbortSignal.timeout(10_000),
-          });
+        const response = await fetch(url, {
+          headers: {
+            Accept: "application/json",
+            "X-Subscription-Token": env.BRAVE_SEARCH_API_KEY,
+          },
+          signal: AbortSignal.timeout(10_000),
+        });
 
-          if (!response.ok) {
-            console.log(JSON.stringify({ event: "brave_search_error", status: response.status }));
-            return { results: [], error: `Search returned HTTP ${response.status}` };
-          }
+        if (!response.ok) {
+          console.log(JSON.stringify({ event: "brave_search_error", status: response.status }));
+          return { results: [], error: `Search returned HTTP ${response.status}` };
+        }
 
-          const json: unknown = await response.json();
-          const data: BraveSearchResponse = isBraveSearchResponse(json) ? json : {};
-          const results = (data?.web?.results ?? []).slice(0, 5).map((r) => ({
+        const parsed = braveSearchResponse.safeParse(await response.json());
+        const results = ((parsed.success ? parsed.data.web?.results : undefined) ?? [])
+          .slice(0, 5)
+          .map((r) => ({
             title: r.title ?? "",
             url: r.url ?? "",
             description: r.description ?? "",
           }));
 
-          return { results };
-        } catch (error) {
-          console.log(JSON.stringify({ event: "brave_search_exception", error: String(error) }));
-          return { results: [], error: "Search request failed" };
-        }
+        return { results };
       },
     }),
 
@@ -98,53 +97,42 @@ export function createSearchTools(env: Env): ToolSet {
      * Get a synthesized AI answer to a factual question, grounded in web
      * search results via Brave's chat completions endpoint.
      */
-    web_answer: tool({
+    web_answer: defineTool({
+      name: "web_answer",
       description:
         "Get a synthesized AI answer to a factual question, grounded in web search results. " +
         "Use when you need a concise answer rather than a list of search results.",
-      inputSchema: jsonSchema<{ query: string }>({
-        type: "object",
-        properties: {
-          query: {
-            type: "string",
-            description: "The question to answer.",
-          },
-        },
-        required: ["query"],
-        additionalProperties: false,
+      input: queryInput("The question to answer."),
+      fail: (code): AnswerOutput => ({
+        answer: null,
+        error: code === "invalid_input" ? "invalid_input" : "Answer request failed",
       }),
-      execute: async ({ query }) => {
-        try {
-          const response = await fetch("https://api.search.brave.com/res/v1/chat/completions", {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              Accept: "application/json",
-              "X-Subscription-Token": env.BRAVE_ANSWER_API_KEY,
-            },
-            body: JSON.stringify({
-              model: "auto",
-              messages: [{ role: "user", content: query }],
-            }),
-            signal: AbortSignal.timeout(15_000),
-          });
+      execute: async ({ query }): Promise<AnswerOutput> => {
+        const response = await fetch("https://api.search.brave.com/res/v1/chat/completions", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Accept: "application/json",
+            "X-Subscription-Token": env.BRAVE_ANSWER_API_KEY,
+          },
+          body: JSON.stringify({
+            model: "auto",
+            messages: [{ role: "user", content: query }],
+          }),
+          signal: AbortSignal.timeout(15_000),
+        });
 
-          if (!response.ok) {
-            console.log(JSON.stringify({ event: "brave_answer_error", status: response.status }));
-            return { answer: null, error: `Answer returned HTTP ${response.status}` };
-          }
-
-          const json: unknown = await response.json();
-          const data: BraveAnswerResponse = isBraveAnswerResponse(json) ? json : {};
-          const answer = data?.choices?.[0]?.message?.content;
-          if (answer && answer.trim()) {
-            return { answer: answer.trim() };
-          }
-          return { answer: null, error: "Empty answer" };
-        } catch (error) {
-          console.log(JSON.stringify({ event: "brave_answer_exception", error: String(error) }));
-          return { answer: null, error: "Answer request failed" };
+        if (!response.ok) {
+          console.log(JSON.stringify({ event: "brave_answer_error", status: response.status }));
+          return { answer: null, error: `Answer returned HTTP ${response.status}` };
         }
+
+        const parsed = braveAnswerResponse.safeParse(await response.json());
+        const answer = parsed.success ? parsed.data.choices?.[0]?.message?.content : undefined;
+        if (answer && answer.trim()) {
+          return { answer: answer.trim() };
+        }
+        return { answer: null, error: "Empty answer" };
       },
     }),
   };

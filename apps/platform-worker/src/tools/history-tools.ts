@@ -1,14 +1,14 @@
-import { jsonSchema, tool } from "ai";
 import type { ToolSet } from "ai";
+import { z } from "zod";
 
 import { DM_SCOPE } from "../db";
-import { isRecord } from "../guards";
 import {
   getIndexedMessageContext,
   getRecentIndexedMessages,
   searchIndexedMessages,
   type IndexedMessage,
 } from "../history-index";
+import { defineTool, shortText } from "./define";
 
 /** What a history tool may read: the generation's guild, the channel it runs in, and what bounds a read. */
 export interface HistoryToolContext {
@@ -90,20 +90,20 @@ const MAX_SHORT_ARG_CHARS = 64;
 /** `channel_id` value that means the parent channel of the current thread. */
 const PARENT_CHANNEL = "parent";
 
+/** The result of a call that failed: bad arguments, or a read that threw. */
+function failure(code: "invalid_input" | "tool_failed"): { error: HistoryToolError } {
+  return code === "invalid_input" ? INVALID_INPUT : READ_FAILED;
+}
+
+function readOutcome(output: HistoryToolOutput | HistoryContextOutput) {
+  return "error" in output
+    ? { ok: false, code: output.error }
+    : { ok: true, count: output.messages.length };
+}
+
 const INVALID_INPUT = { error: "invalid_input" } as const;
 const INVALID_TIME_RANGE = { error: "invalid_time_range" } as const;
 const READ_FAILED = { error: "history_read_failed" } as const;
-
-type RecentInput = { channel_id?: string; before_message_id?: string; limit?: number };
-type SearchInput = {
-  query: string;
-  channel_id?: string;
-  author_name?: string;
-  after?: string;
-  before?: string;
-  limit?: number;
-};
-type ContextInput = { message_id: string; before?: number; after?: number };
 
 /** What every read of one generation is bound to. */
 function readScope(scope: HistoryToolContext, now: number) {
@@ -119,51 +119,8 @@ function readScope(scope: HistoryToolContext, now: number) {
 
 type HistoryToolName = "get_recent_messages" | "search_chat_history" | "get_message_context";
 
-/**
- * A model does not have to honor the input schema, so every tool checks its
- * arguments before reading; a call that does not match answers `invalid_input`.
- */
-function isIdArg(value: unknown): value is string {
-  return typeof value === "string" && value.trim() !== "" && value.length <= MAX_SHORT_ARG_CHARS;
-}
-
-function isCountArg(value: unknown): value is number {
-  return typeof value === "number" && Number.isFinite(value);
-}
-
-function isTextArg(value: unknown, maxChars: number): value is string {
-  return typeof value === "string" && value.trim() !== "" && value.length <= maxChars;
-}
-
-function isRecentArgs(input: unknown): input is RecentInput {
-  if (!isRecord(input)) return false;
-  return (
-    (input.channel_id === undefined || isIdArg(input.channel_id)) &&
-    (input.before_message_id === undefined || isIdArg(input.before_message_id)) &&
-    (input.limit === undefined || isCountArg(input.limit))
-  );
-}
-
-function isSearchArgs(input: unknown): input is SearchInput {
-  if (!isRecord(input)) return false;
-  return (
-    isTextArg(input.query, MAX_QUERY_CHARS) &&
-    (input.channel_id === undefined || isIdArg(input.channel_id)) &&
-    (input.author_name === undefined || isTextArg(input.author_name, MAX_AUTHOR_CHARS)) &&
-    (input.after === undefined || isTextArg(input.after, MAX_SHORT_ARG_CHARS)) &&
-    (input.before === undefined || isTextArg(input.before, MAX_SHORT_ARG_CHARS)) &&
-    (input.limit === undefined || isCountArg(input.limit))
-  );
-}
-
-function isContextArgs(input: unknown): input is ContextInput {
-  if (!isRecord(input)) return false;
-  return (
-    isIdArg(input.message_id) &&
-    (input.before === undefined || isCountArg(input.before)) &&
-    (input.after === undefined || isCountArg(input.after))
-  );
-}
+const idArg = () => shortText(MAX_SHORT_ARG_CHARS);
+const textArg = (max: number) => shortText(max);
 
 /** A count argument as it is used: absent means `fallback`; the value is floored and kept within [min, max]. */
 function clampCount(value: number | undefined, fallback: number, min: number, max: number): number {
@@ -313,35 +270,31 @@ function logReadFailed(
 }
 
 function createRecentMessagesTool(scope: HistoryToolContext) {
-  return tool({
+  return defineTool({
+    name: "get_recent_messages",
     description:
       "Read recent messages of one public channel in this server — the last 90 days, oldest first. " +
       '`channel_id` defaults to the current channel; inside a thread, `channel_id: "parent"` reads the thread\'s parent channel. ' +
       "To page further back, pass a message id from an earlier result as `before_message_id`. " +
       "Returns { messages: [{ messageId, channelId, authorId, authorName, isBot, content, replyToId, createdAt }] }, where createdAt is ISO 8601 and isBot marks Xenoblade's own replies. " +
       "Use it for what was said recently; to find something older or in another channel, search_chat_history is faster.",
-    inputSchema: jsonSchema<RecentInput>({
-      type: "object",
-      properties: {
-        channel_id: {
-          type: "string",
-          description:
-            'Channel to read. Defaults to the current channel; "parent" reads the parent channel of the thread this conversation runs in.',
-        },
-        before_message_id: {
-          type: "string",
-          description:
-            "A message id from an earlier result: only messages older than it are returned.",
-        },
-        limit: {
-          type: "number",
-          description: "How many messages to return, at most 50. Defaults to 20.",
-        },
-      },
-      additionalProperties: false,
+    input: z.object({
+      channel_id: idArg()
+        .optional()
+        .describe(
+          'Channel to read. Defaults to the current channel; "parent" reads the parent channel of the thread this conversation runs in.',
+        ),
+      before_message_id: idArg()
+        .optional()
+        .describe("A message id from an earlier result: only messages older than it are returned."),
+      limit: z
+        .number()
+        .optional()
+        .describe("How many messages to return, at most 50. Defaults to 20."),
     }),
-    execute: async (input: unknown): Promise<HistoryToolOutput> => {
-      if (!isRecentArgs(input)) return INVALID_INPUT;
+    fail: failure,
+    outcome: readOutcome,
+    execute: async (input): Promise<HistoryToolOutput> => {
       const channelId =
         input.channel_id === PARENT_CHANNEL
           ? scope.parentChannelId
@@ -369,48 +322,39 @@ function createRecentMessagesTool(scope: HistoryToolContext) {
 }
 
 function createSearchTool(scope: HistoryToolContext) {
-  return tool({
+  return defineTool({
+    name: "search_chat_history",
     description:
       "Search the last 90 days of this server's public channels. Put in `query` the keywords exactly as they were written — names, terms, numbers. " +
       "Every keyword must appear in a message, so a few precise keywords work while a whole question usually finds nothing. " +
       "Narrow with `channel_id`, `author_name` (part of a display name), and `after` / `before` (ISO 8601 date or date-time, or epoch milliseconds). " +
       "Returns { messages: [...] }, best matches first, each with a `messageId` that get_message_context can expand.",
-    inputSchema: jsonSchema<SearchInput>({
-      type: "object",
-      properties: {
-        query: {
-          type: "string",
-          maxLength: MAX_QUERY_CHARS,
-          description: "The keywords to find, as they were written in the messages.",
-        },
-        channel_id: {
-          type: "string",
-          description: "Search this channel only. Omit to search the whole server.",
-        },
-        author_name: {
-          type: "string",
-          maxLength: MAX_AUTHOR_CHARS,
-          description: "Only messages whose author's display name contains this text.",
-        },
-        after: {
-          type: "string",
-          description:
-            "Only messages sent after this time: ISO 8601 (2026-11-01, or 2026-11-01T08:00:00Z) or epoch milliseconds.",
-        },
-        before: {
-          type: "string",
-          description: "Only messages sent before this time, in the same formats as `after`.",
-        },
-        limit: {
-          type: "number",
-          description: "How many messages to return, at most 25. Defaults to 10.",
-        },
-      },
-      required: ["query"],
-      additionalProperties: false,
+    input: z.object({
+      query: textArg(MAX_QUERY_CHARS).describe(
+        "The keywords to find, as they were written in the messages.",
+      ),
+      channel_id: idArg()
+        .optional()
+        .describe("Search this channel only. Omit to search the whole server."),
+      author_name: textArg(MAX_AUTHOR_CHARS)
+        .optional()
+        .describe("Only messages whose author's display name contains this text."),
+      after: textArg(MAX_SHORT_ARG_CHARS)
+        .optional()
+        .describe(
+          "Only messages sent after this time: ISO 8601 (2026-11-01, or 2026-11-01T08:00:00Z) or epoch milliseconds.",
+        ),
+      before: textArg(MAX_SHORT_ARG_CHARS)
+        .optional()
+        .describe("Only messages sent before this time, in the same formats as `after`."),
+      limit: z
+        .number()
+        .optional()
+        .describe("How many messages to return, at most 25. Defaults to 10."),
     }),
-    execute: async (input: unknown): Promise<HistoryToolOutput> => {
-      if (!isSearchArgs(input)) return INVALID_INPUT;
+    fail: failure,
+    outcome: readOutcome,
+    execute: async (input): Promise<HistoryToolOutput> => {
       const afterMs = input.after === undefined ? undefined : toEpochMs(input.after);
       const beforeMs = input.before === undefined ? undefined : toEpochMs(input.before);
       if (afterMs === null || beforeMs === null) return INVALID_TIME_RANGE;
@@ -440,32 +384,26 @@ function createSearchTool(scope: HistoryToolContext) {
 }
 
 function createMessageContextTool(scope: HistoryToolContext) {
-  return tool({
+  return defineTool({
+    name: "get_message_context",
     description:
       "Read the conversation around one stored message — the `messageId` of a search_chat_history or get_recent_messages result. " +
       "Returns up to `before` earlier and `after` later messages of the same channel, oldest first, with `isAnchor: true` marking the requested one. " +
       "Use it after a search, to see what a match was about: what it answered, and what followed it.",
-    inputSchema: jsonSchema<ContextInput>({
-      type: "object",
-      properties: {
-        message_id: {
-          type: "string",
-          description: "The messageId of the message to expand.",
-        },
-        before: {
-          type: "number",
-          description: "Earlier messages of the same channel to include, 0 to 15. Defaults to 5.",
-        },
-        after: {
-          type: "number",
-          description: "Later messages of the same channel to include, 0 to 15. Defaults to 5.",
-        },
-      },
-      required: ["message_id"],
-      additionalProperties: false,
+    input: z.object({
+      message_id: idArg().describe("The messageId of the message to expand."),
+      before: z
+        .number()
+        .optional()
+        .describe("Earlier messages of the same channel to include, 0 to 15. Defaults to 5."),
+      after: z
+        .number()
+        .optional()
+        .describe("Later messages of the same channel to include, 0 to 15. Defaults to 5."),
     }),
-    execute: async (input: unknown): Promise<HistoryContextOutput> => {
-      if (!isContextArgs(input)) return INVALID_INPUT;
+    fail: failure,
+    outcome: readOutcome,
+    execute: async (input): Promise<HistoryContextOutput> => {
       const startedAt = Date.now();
       try {
         const context = await getIndexedMessageContext(scope.db, {
