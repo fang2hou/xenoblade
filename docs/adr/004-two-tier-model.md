@@ -42,6 +42,8 @@ _Amendment (2026-12-01, chain runner):_ failover is one implementation, `runChai
 
 _Amendment (2026-12-01, cleanup):_ the `transcription` role is removed — it was configured but never called, and no voice handling ships; it returns with real requirements if voice does (Review Trigger #3). `selectModel` is removed too: no caller takes the head of a chain by itself any more, because every caller runs the whole chain through `runChain`. `ModelRole` is `generation | summarization | vision`.
 
+_Amendment (2026-12-01, transcription):_ the `transcription` role returns with its caller — [ADR-019](019-voice-transcription.md). It runs on `runChain` like the others but calls OpenRouter's `/audio/transcriptions` directly, because the AI SDK provider has no transcription model; default chain `openai/gpt-transcribe` then `openai/whisper-large-v3`, overridable with `TRANSCRIPTION_MODELS`. `ModelRole` is `generation | summarization | vision | transcription`. This supersedes the cleanup amendment's removal of the role.
+
 ## Alternatives Considered
 
 ### One model for all roles

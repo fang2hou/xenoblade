@@ -52,6 +52,7 @@ import { extractGuildMemoryProposals } from "./memory";
 import { extractSources } from "./sources";
 import { extractSoulProposal, formatSoulSegment, getBotSoul } from "./soul";
 import { recordLastReply, recordLastTurn } from "./thread-sessions";
+import { transcriptScopeOf, withTranscripts } from "./transcription";
 import {
   ADMIN_GUIDANCE,
   buildGenerationMessages,
@@ -427,18 +428,18 @@ export async function generate(
 
 async function runGenerationPipeline(
   env: Env,
-  req: GenerationRequest,
+  incoming: GenerationRequest,
   requestId: string,
   now: number,
   ctx: ExecutionContext | undefined,
 ): Promise<GenerationResult> {
-  const adminSession = isAdminSession(env, req);
+  const adminSession = isAdminSession(env, incoming);
 
   // Budget (continuation hops of an admin read-proxy turn already reserved on hop 0).
   let reservationId: number | null = null;
-  if (!(adminSession && req.adminContinuation === true)) {
+  if (!(adminSession && incoming.adminContinuation === true)) {
     try {
-      reservationId = (await reserveGeneration(env.DB, req.containerId, now)).reservationId;
+      reservationId = (await reserveGeneration(env.DB, incoming.containerId, now)).reservationId;
     } catch (error) {
       if (error instanceof GenerationBudgetExceededError) {
         return { status: "rejected", requestId, code: "budget_exceeded" };
@@ -452,6 +453,22 @@ async function runGenerationPipeline(
       };
     }
   }
+
+  // Audio of the message, history, and anchors becomes transcript text before
+  // anything reads the request; the transcription's tokens join the meter.
+  const meter = new UsageMeter();
+  const transcriptScope = transcriptScopeOf(incoming, adminSession);
+  const req = await withTranscripts(env, incoming, transcriptScope, meter, now).catch(
+    (error: unknown) => {
+      console.log(
+        JSON.stringify({
+          event: "transcripts_failed",
+          error: error instanceof Error ? error.name : typeof error,
+        }),
+      );
+      return incoming;
+    },
+  );
 
   // Context + prompt
   const cutoff = await resolveCutoff(env.DB, req);
@@ -498,7 +515,10 @@ async function runGenerationPipeline(
 
   // Tools — ALL models get ALL tools (MCP + first-party + vision); the soul,
   // memory, and history tools act on this request's user, scope, and channel
-  const firstPartyTools = createFirstPartyTools(env, req, cutoff);
+  const firstPartyTools = createFirstPartyTools(env, req, cutoff, {
+    scope: transcriptScope,
+    meter,
+  });
   // The route tests pass a bare object as the context, so waitUntil is not assumed here.
   const mcpResult = await connectMcpServers(env, { waitUntil: ctx?.waitUntil?.bind(ctx) });
   const allTools = { ...firstPartyTools, ...mcpResult.tools };
@@ -515,7 +535,6 @@ async function runGenerationPipeline(
 
   let result: Awaited<ReturnType<typeof generateText>> | undefined;
   let finalReply = "";
-  const meter = new UsageMeter();
   let usedModel = chain[0]?.id ?? "unknown";
 
   try {

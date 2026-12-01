@@ -6,7 +6,7 @@ import {
   type TextChannel,
   type ThreadChannel,
 } from "discord.js";
-import type { HistoryMessage } from "@xenoblade/contracts";
+import type { DiscordAttachment, HistoryMessage } from "@xenoblade/contracts";
 
 /**
  * Page size when fetching recent messages from Discord: Discord's page
@@ -40,7 +40,7 @@ export async function fetchHistory(
   });
 
   const recent = [...fetched.values()]
-    .filter((msg) => msg.content.trim() !== "" || attachmentMarkers(msg).length > 0)
+    .filter((msg) => msg.content.trim() !== "" || hasAttachments(msg))
     .toReversed()
     .map(toHistoryMessage);
 
@@ -100,19 +100,55 @@ export function authorDisplayName(message: {
   return message.member?.displayName || message.author.displayName || message.author.username;
 }
 
-/** One line per attachment, so a message that is only a picture, a file, or a voice message still reads as one. */
+/** Whether a message is carrying anything attached. */
+function hasAttachments(message: Message): boolean {
+  return (message.attachments?.size ?? 0) > 0;
+}
+
+function isAudio(attachment: { contentType?: string | null }): boolean {
+  return attachment.contentType?.startsWith("audio/") ?? false;
+}
+
+/** Map one discord.js attachment to the wire shape; `voice` marks a Discord voice message. */
+export function toWireAttachment(
+  attachment: Message["attachments"] extends Map<string, infer A> ? A : never,
+  voice: boolean,
+): DiscordAttachment {
+  return {
+    id: attachment.id,
+    url: attachment.url,
+    contentType: attachment.contentType,
+    size: attachment.size,
+    ...(attachment.name ? { name: attachment.name } : {}),
+    ...(typeof attachment.duration === "number" ? { durationSecs: attachment.duration } : {}),
+    ...(voice ? { voice: true } : {}),
+  };
+}
+
+/** Whether Discord flags the message as a voice message. */
+export function isVoiceMessage(message: Pick<Message, "flags">): boolean {
+  return message.flags?.has(MessageFlags.IsVoiceMessage) ?? false;
+}
+
+/** Audio attachments of a message, for the Worker to transcribe. */
+function audioAttachments(message: Message): DiscordAttachment[] {
+  if (!hasAttachments(message)) return [];
+  const voice = isVoiceMessage(message);
+  return [...message.attachments.values()]
+    .filter((attachment) => isAudio(attachment))
+    .map((attachment) => toWireAttachment(attachment, voice));
+}
+
+/** One line per non-audio attachment, so a message that is only a picture or a file still reads as one. */
 function attachmentMarkers(message: Message): string[] {
-  const attachments = message.attachments;
-  if (attachments === undefined || attachments.size === 0) return [];
-  const isVoice = message.flags?.has(MessageFlags.IsVoiceMessage) ?? false;
-  return [...attachments.values()].map((attachment) => {
-    const type = attachment.contentType ?? "";
-    if (type.startsWith("image/")) return `[Image: ${attachment.url}]`;
-    if (type.startsWith("audio/")) {
-      return isVoice ? "[Voice message]" : `[Audio: ${attachment.name ?? attachment.url}]`;
-    }
-    return `[Attachment: ${attachment.name ?? attachment.url}]`;
-  });
+  if (!hasAttachments(message)) return [];
+  return [...message.attachments.values()]
+    .filter((attachment) => !isAudio(attachment))
+    .map((attachment) =>
+      attachment.contentType?.startsWith("image/")
+        ? `[Image: ${attachment.url}]`
+        : `[Attachment: ${attachment.name ?? attachment.url}]`,
+    );
 }
 
 /** What a message said and showed, as the model reads it: its text, then one marker per attachment. */
@@ -126,7 +162,8 @@ function messageText(message: Message): string {
 
 function toStarterHistoryMessage(message: Message): HistoryMessage | null {
   const text = messageText(message);
-  if (text.trim() === "") return null;
+  const audio = audioAttachments(message);
+  if (text.trim() === "" && audio.length === 0) return null;
   return {
     id: message.id,
     text,
@@ -134,14 +171,17 @@ function toStarterHistoryMessage(message: Message): HistoryMessage | null {
     authorName: authorDisplayName(message),
     isBot: message.author.bot,
     createdAt: message.createdTimestamp,
+    ...(audio.length === 0 ? {} : { audioAttachments: audio }),
   };
 }
 
 function toHistoryMessage(message: Message): HistoryMessage {
   const replyToId = message.reference?.messageId;
+  const audio = audioAttachments(message);
   return {
     id: message.id,
     text: messageText(message),
+    ...(audio.length === 0 ? {} : { audioAttachments: audio }),
     authorId: message.author.id,
     authorName: authorDisplayName(message),
     isBot: message.author.bot,

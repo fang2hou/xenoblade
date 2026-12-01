@@ -1,4 +1,5 @@
 import type { ToolSet } from "ai";
+import type { UsageMeter } from "@xenoblade/ai";
 import type { GenerationRequest } from "@xenoblade/contracts";
 
 import { getAdminConfig, isAdminSession } from "../admin-plans";
@@ -9,6 +10,8 @@ import { createMemoryTools } from "./memory-tools";
 import { createReadUrlTool } from "./read-url";
 import { createSearchTools } from "./search";
 import { createSoulTools } from "./soul-tools";
+import type { TranscriptScope } from "../transcription";
+import { createTranscribeTool } from "./transcribe";
 import { createVisionTool } from "./vision";
 
 /**
@@ -22,7 +25,12 @@ import { createVisionTool } from "./vision";
  * Server administration tools exist ONLY in verified owner-only private admin
  * sessions (`isAdminSession`) and are completely absent everywhere else.
  */
-export function createFirstPartyTools(env: Env, req: GenerationRequest, resetAt: number): ToolSet {
+export function createFirstPartyTools(
+  env: Env,
+  req: GenerationRequest,
+  resetAt: number,
+  transcription?: { scope: TranscriptScope; meter: UsageMeter },
+): ToolSet {
   const adminConfig = isAdminSession(env, req) ? getAdminConfig(env) : null;
   const protectedChannelIds = [
     ...new Set([
@@ -35,6 +43,7 @@ export function createFirstPartyTools(env: Env, req: GenerationRequest, resetAt:
     ...createSearchTools(env),
     read_url: createReadUrlTool(env),
     ...createVisionTool(env),
+    ...(transcription === undefined ? {} : createTranscribeTool({ env, req, ...transcription })),
     ...createMemoryTools({ db: env.DB, userId: req.userId, scopeId: req.scopeId }),
     ...createSoulTools(env, req.scopeId),
     ...createHistoryTools({

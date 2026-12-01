@@ -6,6 +6,8 @@ interface Env {
   /** Charm Hyper API key; when set, DeepSeek generation/summarization defaults route via Charm Hyper. */
   HYPER_API_KEY?: string;
   OPENROUTER_API_KEY?: string;
+  /** Optional comma-separated OpenRouter speech-to-text model ids replacing the default transcription chain. */
+  TRANSCRIPTION_MODELS?: string;
   INTERNAL_API_TOKEN: string;
   BRAVE_SEARCH_API_KEY: string;
   BRAVE_ANSWER_API_KEY: string;
