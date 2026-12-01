@@ -1,6 +1,8 @@
 import type { GenerationRequest, HistoryMessage } from "@xenoblade/contracts";
 
-import { DM_SCOPE } from "./db";
+import { CONTEXT_POLICY } from "./context-policy";
+import { DM_SCOPE, getGuildAllowlist, getUserContextState } from "./db";
+import { getIndexedMessageById, type IndexedMessage } from "./history-index";
 
 // ── Context budgets ───────────────────────────────────────────────────────
 
@@ -36,6 +38,33 @@ export function threadOf(
   if (req.scopeId === DM_SCOPE || req.parentChannelId == null) return null;
   if (!isThreadContainer(req.containerId)) return null;
   return { threadId: req.channelId, parentChannelId: req.parentChannelId };
+}
+
+/**
+ * The triggering user's effective context cutoff for this request (ADR-014
+ * amendment, ADR-017): in a thread, the later of the thread container's
+ * watermark and its parent channel's, so what a user truncated in the parent
+ * stays gone in the threads started from it. Elsewhere, the container's own.
+ */
+export async function resolveCutoff(db: D1Database, req: GenerationRequest): Promise<number> {
+  const own = await getUserContextState(db, {
+    scopeId: req.scopeId,
+    containerId: req.containerId,
+    userId: req.userId,
+  });
+  const thread = threadOf(req);
+  if (thread === null) return own.resetAt;
+  const parent = await getUserContextState(db, {
+    scopeId: req.scopeId,
+    containerId: parentContainerId(req.containerId),
+    userId: req.userId,
+  });
+  return Math.max(own.resetAt, parent.resetAt);
+}
+
+/** The container id of a thread's parent channel: the first three segments. */
+export function parentContainerId(threadContainerId: string): string {
+  return threadContainerId.split(":").slice(0, 3).join(":");
 }
 
 /**
@@ -143,4 +172,161 @@ export function buildContext(req: GenerationRequest, resetAt: number): ContextDe
     return { mode: "none", messages: [] };
   }
   return { mode: isThread ? "thread" : "channel", messages: capped };
+}
+
+// ── Assembly (ADR-017) ────────────────────────────────────────────────────
+
+function costOf(message: HistoryMessage): number {
+  return estimateTokens(message.text) + CONTEXT_POLICY.messageOverheadTokens;
+}
+
+function fromIndexed(message: IndexedMessage): HistoryMessage {
+  return {
+    id: message.messageId,
+    text: message.content,
+    authorId: message.authorId,
+    authorName: message.authorName,
+    isBot: message.isBot,
+    createdAt: message.createdAt,
+    ...(message.replyToId === null ? {} : { replyToId: message.replyToId }),
+  };
+}
+
+/**
+ * The messages every turn keeps whatever the window crowds out: a thread's
+ * starter (its message id is the thread's own id) and the reply chain of the
+ * triggering message — the message it replied to, what that replied to, and
+ * so on — followed through the window and then the stored index, so a reply
+ * to something far back still shows what it answers.
+ */
+async function pinnedMessages(
+  db: D1Database,
+  req: GenerationRequest,
+  cutoff: number,
+  known: ReadonlyMap<string, HistoryMessage>,
+): Promise<HistoryMessage[]> {
+  const pinned: HistoryMessage[] = [];
+  const seen = new Set<string>();
+  const pin = (message: HistoryMessage | undefined): void => {
+    if (message === undefined || seen.has(message.id)) return;
+    if (!isWithinContext(req, message, cutoff)) return;
+    seen.add(message.id);
+    pinned.push(message);
+  };
+
+  if (threadOf(req) !== null) pin(known.get(req.channelId));
+
+  const readable = req.scopeId !== DM_SCOPE && req.publicChannelIds !== undefined;
+  let allowlist: Promise<string[] | null> | undefined;
+  let next = req.reference?.messageId ?? null;
+  for (let hop = 0; hop < CONTEXT_POLICY.replyChainHops && next !== null; hop++) {
+    if (next === req.messageId || (hop > 0 && seen.has(next))) break;
+    let message = known.get(next);
+    if (message === undefined && readable) {
+      allowlist ??= getGuildAllowlist(db, req.scopeId);
+      const stored = await getIndexedMessageById(db, {
+        guildId: req.scopeId,
+        allowedChannels: await allowlist,
+        ...(req.publicChannelIds === undefined ? {} : { publicChannelIds: req.publicChannelIds }),
+        resetAt: cutoff,
+        containerChannelId: req.channelId,
+        ...(req.parentChannelId == null ? {} : { cutoffChannelIds: [req.parentChannelId] }),
+        now: Date.now(),
+        messageId: next,
+      });
+      message = stored === null ? undefined : fromIndexed(stored);
+    }
+    if (message === undefined) break;
+    pin(message);
+    next = message.replyToId ?? null;
+  }
+  return pinned;
+}
+
+/**
+ * Build a generation's context under one token budget (ADR-017), in tiers:
+ *
+ * 1. **Pinned**: a thread's starter and the triggering message's reply chain,
+ *    kept whatever else is trimmed, within a quarter of the budget.
+ * 2. **Live window**: the conversation's own recent messages, newest first,
+ *    ending at a long silence. The triggering user's exchange with the bot
+ *    comes first; other participants' messages take at most a share of it.
+ * 3. **Parent context**: a thread's parent-channel discussion from before the
+ *    thread, whatever room the thread's own history leaves, at most a share.
+ *
+ * Everything is cut at the user's cutoff. A DM keeps the earlier window.
+ */
+export async function assembleContext(
+  db: D1Database,
+  req: GenerationRequest,
+  cutoff: number,
+): Promise<ContextDecision> {
+  if (req.scopeId === DM_SCOPE) return buildContext(req, cutoff);
+
+  const total = CONTEXT_POLICY.totalTokens;
+  const ownHistory = req.history.filter((message) => isWithinContext(req, message, cutoff));
+  const anchors = (req.anchorHistory ?? []).filter((message) =>
+    isWithinContext(req, message, cutoff),
+  );
+  const known = new Map<string, HistoryMessage>(
+    [...anchors, ...ownHistory].map((message) => [message.id, message]),
+  );
+
+  // Tier 1.
+  const pinnedBudget = total * CONTEXT_POLICY.pinnedShare;
+  let pinnedTokens = 0;
+  const pinned: HistoryMessage[] = [];
+  for (const message of await pinnedMessages(db, req, cutoff, known)) {
+    const cost = costOf(message);
+    if (pinnedTokens + cost > pinnedBudget) continue;
+    pinnedTokens += cost;
+    pinned.push(message);
+  }
+  const taken = new Set(pinned.map((message) => message.id));
+
+  // Tier 2.
+  const liveBudget = total * CONTEXT_POLICY.liveShare;
+  const othersBudget = liveBudget * CONTEXT_POLICY.otherParticipantsShare;
+  const now = req.messageCreatedAt ?? Date.now();
+  const live: HistoryMessage[] = [];
+  let liveTokens = 0;
+  let othersTokens = 0;
+  let previousAt = now;
+  for (const message of ownHistory.toReversed()) {
+    if (taken.has(message.id)) continue;
+    const silent = previousAt - message.createdAt > CONTEXT_POLICY.liveGapMs;
+    if (silent && live.length >= CONTEXT_POLICY.minLiveMessages) break;
+    previousAt = message.createdAt;
+    const cost = costOf(message);
+    const other = !message.isBot && message.authorId !== req.userId;
+    if (liveTokens + cost > liveBudget) break;
+    if (other && othersTokens + cost > othersBudget) continue;
+    liveTokens += cost;
+    if (other) othersTokens += cost;
+    live.push(message);
+    taken.add(message.id);
+  }
+
+  // Tier 3.
+  const parentBudget = Math.max(
+    0,
+    Math.min(total * CONTEXT_POLICY.parentShare, total - pinnedTokens - liveTokens),
+  );
+  const parent: HistoryMessage[] = [];
+  let parentTokens = 0;
+  for (const message of anchors.toReversed()) {
+    if (taken.has(message.id)) continue;
+    const cost = costOf(message);
+    if (parentTokens + cost > parentBudget) break;
+    parentTokens += cost;
+    parent.push(message);
+    taken.add(message.id);
+  }
+
+  const messages = [...parent, ...pinned, ...live]
+    .map((message, order) => ({ message, order }))
+    .toSorted((a, b) => a.message.createdAt - b.message.createdAt || a.order - b.order)
+    .map(({ message }) => message);
+  if (messages.length === 0) return { mode: "none", messages: [] };
+  return { mode: isThreadContainer(req.containerId) ? "thread" : "channel", messages };
 }

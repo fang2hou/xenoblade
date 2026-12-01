@@ -369,7 +369,7 @@ describe("generate soul", () => {
 /** First line of the shared-memory block the system prompt carries in a guild. */
 const GUILD_MEMORY_HEADER = "What this server asked you to remember";
 /** Start of the personal-memory block the system prompt carries for User. */
-const USER_MEMORY_HEADER = "What you already know about User (";
+const USER_MEMORY_HEADER = "What you already know about the triggering user (";
 
 const GUILD_SAVE: GuildMemoryProposal = {
   id: "m1",
@@ -460,10 +460,10 @@ describe("generate guild memory", () => {
     expect(alice).toContain(GUILD_MEMORY_HEADER);
     expect(alice).toBe(bob);
     // After it, each member gets their own memory and nobody else's.
-    expect(prompts[0]).toContain("What you already know about Alice (");
+    expect(prompts[0]).toContain("What you already know about the triggering user (");
     expect(prompts[0]).toContain("- pet: cat");
     expect(prompts[0]).not.toContain("- tea: oolong");
-    expect(prompts[1]).toContain("What you already know about Bob (");
+    expect(prompts[1]).toContain("What you already know about the triggering user (");
     expect(prompts[1]).toContain("- tea: oolong");
     expect(prompts[1]).not.toContain("- pet: cat");
   });
@@ -607,7 +607,7 @@ describe("generate history", () => {
     );
 
     expect(sentMessages()).toEqual([
-      { role: "user", content: "[Alice (triggering user)]: Anyone tried the new API?" },
+      { role: "user", content: "[User (triggering user)]: Anyone tried the new API?" },
       { role: "user", content: "hello" },
     ]);
   });

@@ -147,7 +147,7 @@ describe("buildGenerationMessages", () => {
     expect(JSON.stringify(messages[0]).match(/\(triggering user\)/g)).toBeNull();
   });
 
-  it("follows the account id even when the user's display name changed since an earlier turn", () => {
+  it("labels every turn of the triggering account with the request's own name", () => {
     const renamed = said("h0", "u1", "OldNick", "Keep answers short.");
 
     const [first] = buildGenerationMessages(
@@ -158,7 +158,7 @@ describe("buildGenerationMessages", () => {
 
     expect(first).toEqual({
       role: "user",
-      content: "[OldNick (triggering user)]: Keep answers short.",
+      content: "[Alice (triggering user)]: Keep answers short.",
     });
   });
 
@@ -222,5 +222,16 @@ describe("buildTextOnlyGenerationMessages", () => {
           "[Alice (triggering user)]: what did Bob say?\n\n[Image: https://cdn.example/a.png]",
       },
     ]);
+  });
+});
+
+describe("SAFETY_SYSTEM addressing rule", () => {
+  it("tells the model labels are metadata and to address the triggering user directly", () => {
+    expect(SAFETY_SYSTEM).toContain("Never write a speaker label");
+    expect(SAFETY_SYSTEM).toContain("Address the triggering user directly as 你 / you");
+  });
+
+  it("points a thread conversation at its parent channel", () => {
+    expect(SAFETY_SYSTEM).toContain('`channel_id: "parent"`');
   });
 });

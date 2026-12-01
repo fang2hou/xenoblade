@@ -35,7 +35,6 @@ import {
   getGuildMemory,
   getRecentSources,
   getRuntimeConfig,
-  getUserContextState,
   getUserMemory,
   markUserInteraction,
   recordInteraction,
@@ -44,7 +43,8 @@ import {
   reserveGeneration,
   type InteractionRecord,
 } from "./db";
-import { buildContext } from "./context";
+import { assembleContext, buildContext, resolveCutoff } from "./context";
+import { contextAssemblyEnabled } from "./context-policy";
 import { extractGuildMemoryProposals } from "./memory";
 import { extractSources } from "./sources";
 import { extractSoulProposal, formatSoulSegment, getBotSoul } from "./soul";
@@ -73,11 +73,11 @@ import {
 } from "./tools/interaction-tools";
 import { closeMcpClients, connectMcpServers } from "./tools/mcp-clients";
 
-function formatMemoryBlock(displayName: string, memories: readonly UserMemory[]): string {
+function formatMemoryBlock(memories: readonly UserMemory[]): string {
   if (memories.length === 0) return "";
   const lines = memories.map((m) => `- ${m.key}: ${m.value}`);
   return [
-    `What you already know about ${displayName} (weave in naturally; never list or cite this):`,
+    "What you already know about the triggering user (weave in naturally; never list or cite this):",
     ...lines,
   ].join("\n");
 }
@@ -375,17 +375,15 @@ async function runGenerationPipeline(
   }
 
   // Context + prompt
-  const state = await getUserContextState(env.DB, {
-    scopeId: req.scopeId,
-    containerId: req.containerId,
-    userId: req.userId,
-  });
-  const contextDecision = buildContext(req, state.resetAt);
+  const cutoff = await resolveCutoff(env.DB, req);
+  const contextDecision = contextAssemblyEnabled(env.CONTEXT_ASSEMBLY, req.scopeId)
+    ? await assembleContext(env.DB, req, cutoff)
+    : buildContext(req, cutoff);
 
   let persona: string | undefined;
   try {
     const memories = await getUserMemory(env.DB, req.userId);
-    persona = formatMemoryBlock(req.userDisplayName, memories);
+    persona = formatMemoryBlock(memories);
   } catch (error) {
     console.log(JSON.stringify({ event: "memory_read_error", error: String(error) }));
   }
@@ -414,7 +412,7 @@ async function runGenerationPipeline(
 
   // Tools — ALL models get ALL tools (MCP + first-party + vision); the soul,
   // memory, and history tools act on this request's user, scope, and channel
-  const firstPartyTools = createFirstPartyTools(env, req, state.resetAt);
+  const firstPartyTools = createFirstPartyTools(env, req, cutoff);
   // The route tests pass a bare object as the context, so waitUntil is not assumed here.
   const mcpResult = await connectMcpServers(env, { waitUntil: ctx?.waitUntil?.bind(ctx) });
   const allTools = { ...firstPartyTools, ...mcpResult.tools };

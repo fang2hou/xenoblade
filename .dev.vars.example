@@ -13,3 +13,5 @@ ARTIFICIAL_ANALYSIS_API_KEY=
 # Optional owner-approved server administration gate (both required to enable)
 ADMIN_GUILD_ID=
 ADMIN_OWNER_USER_ID=
+# Context assembly (ADR-017): on / all, or comma-separated guild ids; unset keeps the earlier window
+CONTEXT_ASSEMBLY=

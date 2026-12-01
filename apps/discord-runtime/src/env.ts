@@ -25,6 +25,12 @@ export interface EnvConfig {
   readonly healthPort: number;
   /** Optional owner-approved server administration scope; null/undefined disables it. */
   readonly admin?: AdminRuntimeConfig | null;
+  /**
+   * Context assembly of ADR-017: read a wider history window and re-read a
+   * thread's parent context every turn. Mirrors the Worker's
+   * `CONTEXT_ASSEMBLY`, which decides per guild how that history is used.
+   */
+  readonly contextAssembly?: boolean;
 }
 
 const REQUIRED_VARS = [
@@ -92,5 +98,12 @@ export function loadEnv(): EnvConfig {
     mentionRoleIds,
     healthPort,
     admin,
+    contextAssembly: isContextAssemblyOn(process.env.CONTEXT_ASSEMBLY),
   };
+}
+
+/** `CONTEXT_ASSEMBLY` is on when set to anything but blank, `0`, `off`, or `false`. */
+function isContextAssemblyOn(value: string | undefined): boolean {
+  const raw = value?.trim().toLowerCase() ?? "";
+  return raw !== "" && !["0", "off", "false"].includes(raw);
 }
