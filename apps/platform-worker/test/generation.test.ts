@@ -107,13 +107,6 @@ function recordingDb(): { db: D1Database; queries: string[] } {
   return { db: db as unknown as D1Database, queries };
 }
 
-async function allowChannels(db: D1Database, channels: string[]): Promise<void> {
-  await db
-    .prepare("INSERT INTO guild_config (guild_id, allow_channels_json) VALUES ('g1', ?1)")
-    .bind(JSON.stringify(channels))
-    .run();
-}
-
 function request(overrides: Partial<GenerationRequest> = {}): GenerationRequest {
   return {
     messageId: "m1",
@@ -235,30 +228,6 @@ describe("generate tool audit", () => {
         server: "artificial-analysis",
       },
     ]);
-  });
-});
-
-describe("generate channel allowlist", () => {
-  it("answers a thread whose parent channel is allowlisted", async () => {
-    const env = makeEnv([{ id: "test/primary" }]);
-    await allowChannels(env.DB, ["parent"]);
-    stubModel();
-
-    const result = await generate(env, request({ channelId: "thread", parentChannelId: "parent" }));
-
-    expect(result.status).toBe("completed");
-    expect(generateText).toHaveBeenCalledTimes(1);
-  });
-
-  it("rejects a thread whose parent channel is not allowlisted", async () => {
-    const env = makeEnv([{ id: "test/primary" }]);
-    await allowChannels(env.DB, ["other"]);
-    stubModel();
-
-    const result = await generate(env, request({ channelId: "thread", parentChannelId: "parent" }));
-
-    expect(result).toMatchObject({ status: "rejected", code: "disabled" });
-    expect(generateText).not.toHaveBeenCalled();
   });
 });
 

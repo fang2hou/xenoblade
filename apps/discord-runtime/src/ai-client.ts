@@ -7,8 +7,6 @@ import type {
   AdminPlanCompleteResponse,
   AdminPlanGetRequest,
   AdminPlanGetResponse,
-  ChannelAllowedRequest,
-  ChannelAllowedResponse,
   ContextClearRequest,
   ContextClearResult,
   ContextRestoreRequest,
@@ -172,20 +170,6 @@ export function threadSessionOp(
 
 /** Timeout for the lightweight Layer 2 thread-relevance gate; kept short so it never delays a turn for long. */
 const THREAD_GATE_TIMEOUT_MS = 6_000;
-
-/** Ask the Worker's generation gate whether the bot answers in a channel at all. */
-export function checkChannelAllowed(
-  req: ChannelAllowedRequest,
-  workerUrl: string,
-  token: string,
-): Promise<ChannelAllowedResponse> {
-  return postJson<ChannelAllowedResponse>(
-    `${workerUrl}/internal/v1/threads/allowed`,
-    req,
-    token,
-    CONTROL_TIMEOUT_MS,
-  );
-}
 
 /** Ask the Worker's Layer 2 semantic gate whether an ambiguous followed-thread message is for the bot. */
 export function shouldReplyInThread(

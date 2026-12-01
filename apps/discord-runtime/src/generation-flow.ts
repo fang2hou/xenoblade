@@ -213,9 +213,6 @@ export async function handleMessageCreate(
     const turn = messageTurn(message, decision);
 
     const route = await routeChannelSummon(message, turn, channel, runtime);
-    // The Worker would not answer this summon at all: a disabled guild, or a
-    // channel off its allowlist. Nothing is said, and no thread is started.
-    if (route.kind === "refused") return;
     dispatch(runtime, message, turn, route.target, client);
   } catch (error) {
     console.log(
@@ -228,21 +225,13 @@ export async function handleMessageCreate(
   }
 }
 
-/** Where a summon sent in a channel is answered: in a thread started on it, in the channel, or nowhere. */
-type SummonRoute =
-  | { kind: "thread"; target: Target }
-  | { kind: "channel"; target: Target }
-  | { kind: "refused" };
+/** Where a summon sent in a channel is answered: in a thread started on it, or in the channel. */
+type SummonRoute = { kind: "thread"; target: Target } | { kind: "channel"; target: Target };
 
 /**
- * Decide where a summon in a regular text channel is answered. A thread is
- * started only where the Worker answers at all — it reads the guild's switch
- * and the channel allowlist first, so a disabled guild or a channel off the
- * list never gets an empty thread of its own. When the Worker cannot say, no
- * thread is started and the summon is answered in the channel, where the
- * generation gate decides as before. A thread the bot may not start or
- * cannot post in is no reason not to answer: the summon then runs in the
- * channel, like a reply to the bot.
+ * Decide where a summon in a regular text channel is answered. A thread the
+ * bot may not start or cannot post in is no reason not to answer: the summon
+ * then runs in the channel, like a reply to the bot.
  */
 async function routeChannelSummon(
   message: Message,
@@ -255,18 +244,6 @@ async function routeChannelSummon(
     target: channelTarget(message, channel),
   });
   if (!startsThread(turn.kind, channel)) return inChannel();
-
-  const allowed = await runtime.threadSessions.isChannelAllowed({
-    guildId: scopeIdFromMessage(message),
-    channelId: channel.id,
-  });
-  if (allowed === false) {
-    console.log(
-      JSON.stringify({ event: "summon_refused", messageId: message.id, channelId: channel.id }),
-    );
-    return { kind: "refused" };
-  }
-  if (allowed !== true) return inChannel();
 
   const started = await startSummonThread(message, turn, runtime);
   return started === null ? inChannel() : { kind: "thread", target: started };
@@ -983,7 +960,7 @@ async function applyGenerationResult(result: GenerationResult, ctx: PostContext)
       return;
     }
     case "rejected":
-      // duplicate / disabled → silent; budget_exceeded → courteous notice.
+      // duplicate → silent; budget_exceeded → courteous notice.
       if (result.code === "budget_exceeded") {
         await settleFailure(ctx.staged, messages(ctx.language).generation.rateLimited, messageId);
       } else {

@@ -409,7 +409,6 @@ export class HistoryIngestBuffer {
             guildId,
             messages: request.entries.length,
             upserted: response.upserted,
-            skipped: response.skipped,
             rejected: response.rejected,
             durationMs: Date.now() - startedAt,
           }),

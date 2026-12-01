@@ -115,21 +115,6 @@ describe("handleThreadShouldReply", () => {
     expect(generateText).not.toHaveBeenCalled();
   });
 
-  it("returns shouldReply false without calling the model when the guild or channel is disallowed", async () => {
-    const env = makeEnv();
-    await env.DB.prepare(
-      "INSERT INTO guild_config (guild_id, enabled, allow_channels_json) VALUES ('g1', 1, ?1)",
-    )
-      .bind(JSON.stringify(["other-channel"]))
-      .run();
-
-    expect(await handleThreadShouldReply(env, validBody())).toEqual({
-      status: "ok",
-      shouldReply: false,
-    });
-    expect(generateText).not.toHaveBeenCalled();
-  });
-
   it("returns the classifier verdict and includes pending-question context without logging content", async () => {
     const env = makeEnv();
     const logSpy = vi.spyOn(console, "log").mockImplementation(() => undefined);

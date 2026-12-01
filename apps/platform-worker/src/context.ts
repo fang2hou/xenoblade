@@ -1,7 +1,7 @@
 import type { GenerationRequest, HistoryMessage } from "@xenoblade/contracts";
 
 import { CONTEXT_POLICY } from "./context-policy";
-import { DM_SCOPE, getGuildAllowlist, getUserContextState } from "./db";
+import { DM_SCOPE, getUserContextState } from "./db";
 import { getIndexedMessageById, type IndexedMessage } from "./history-index";
 
 // ── Context budgets ───────────────────────────────────────────────────────
@@ -217,16 +217,13 @@ async function pinnedMessages(
   if (threadOf(req) !== null) pin(known.get(req.channelId));
 
   const readable = req.scopeId !== DM_SCOPE && req.publicChannelIds !== undefined;
-  let allowlist: Promise<string[] | null> | undefined;
   let next = req.reference?.messageId ?? null;
   for (let hop = 0; hop < CONTEXT_POLICY.replyChainHops && next !== null; hop++) {
     if (next === req.messageId || (hop > 0 && seen.has(next))) break;
     let message = known.get(next);
     if (message === undefined && readable) {
-      allowlist ??= getGuildAllowlist(db, req.scopeId);
       const stored = await getIndexedMessageById(db, {
         guildId: req.scopeId,
-        allowedChannels: await allowlist,
         ...(req.publicChannelIds === undefined ? {} : { publicChannelIds: req.publicChannelIds }),
         resetAt: cutoff,
         containerChannelId: req.channelId,

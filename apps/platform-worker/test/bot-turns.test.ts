@@ -24,7 +24,6 @@ const C1 = "c1";
 
 const scope = (guildId = G1) => ({
   guildId,
-  allowedChannels: null,
   now: NOW,
 });
 
@@ -256,7 +255,6 @@ describe("generation stores bot turns", () => {
     expect(await stored(e)).toBe(1);
     const row = await getIndexedMessageById(e.DB, {
       guildId: "g1",
-      allowedChannels: null,
       now: Date.now(),
       messageId: botTurnMessageId("m1"),
     });
@@ -300,15 +298,6 @@ describe("generation stores bot turns", () => {
         publicChannelIds: undefined,
       }),
     );
-    expect(await stored(e)).toBe(0);
-  });
-
-  it("stores nothing for a channel off the guild's allowlist", async () => {
-    const e = env();
-    await e.DB.prepare(
-      "INSERT INTO guild_config (guild_id, enabled, allow_channels_json) VALUES ('g1', 1, '[\"c2\"]')",
-    ).run();
-    await generate(e, req());
     expect(await stored(e)).toBe(0);
   });
 });

@@ -90,21 +90,6 @@ function guildContext(
   return { db, scopeId: G1, channelId: C1, parentChannelId: null, resetAt: 0, ...extra };
 }
 
-/** A test D1 that also counts how often it reads the guild's config. */
-function countingDb(): { db: D1Database; configReads: () => number } {
-  let configReads = 0;
-  const inner = createTestD1();
-  const db = {
-    prepare: (query: string) => {
-      if (query.includes("guild_config")) configReads += 1;
-      return inner.prepare(query);
-    },
-    batch: (statements: D1PreparedStatement[]) => inner.batch(statements),
-  };
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test double wrapping the SQLite facade
-  return { db: db as unknown as D1Database, configReads: () => configReads };
-}
-
 function message(n: number, overrides: Partial<IndexedMessageUpsert> = {}): IndexedMessageUpsert {
   return {
     messageId: `m${n}`,
@@ -132,13 +117,6 @@ async function store(db: D1Database, upserts: IndexedMessageUpsert[], guildId = 
     });
     expect(result).toMatchObject({ status: "ok", upserted: batch.length });
   }
-}
-
-async function allow(db: D1Database, guildId: string, channels: string[]): Promise<void> {
-  await db
-    .prepare("INSERT INTO guild_config (guild_id, allow_channels_json) VALUES (?1, ?2)")
-    .bind(guildId, JSON.stringify(channels))
-    .run();
 }
 
 /** Every line the code under test logged. */
@@ -568,59 +546,6 @@ describe("history tools scope", () => {
     ).toEqual({
       error: "message_not_found",
     });
-  });
-
-  it("reads nothing outside the guild's channel allowlist", async () => {
-    const context = guildContext();
-    await store(context.db, [
-      message(1, { content: "allowed text" }),
-      message(2, { content: "forbidden text", channelId: C2 }),
-    ]);
-    await allow(context.db, G1, [C1]);
-    const tools = createHistoryTools(context);
-
-    expect(await run<HistoryToolOutput>(tools, "get_recent_messages", { channel_id: C2 })).toEqual({
-      messages: [],
-    });
-    expect(
-      ids(await run<HistoryToolOutput>(tools, "search_chat_history", { query: "text" })),
-    ).toEqual(["m1"]);
-    expect(
-      await run<HistoryContextOutput>(tools, "get_message_context", { message_id: "m2" }),
-    ).toEqual({
-      error: "message_not_found",
-    });
-  });
-
-  it("reads nothing for a disabled guild", async () => {
-    const context = guildContext();
-    await store(context.db, [message(1)]);
-    await context.db
-      .prepare("INSERT INTO guild_config (guild_id, enabled) VALUES (?1, 0)")
-      .bind(G1)
-      .run();
-    const tools = createHistoryTools(context);
-
-    expect(await run<HistoryToolOutput>(tools, "get_recent_messages", {})).toEqual({
-      messages: [],
-    });
-    expect(
-      await run<HistoryToolOutput>(tools, "search_chat_history", { query: "message" }),
-    ).toEqual({ messages: [] });
-  });
-
-  it("reads the guild's allowlist once per generation, however many tools run", async () => {
-    const { db, configReads } = countingDb();
-    const context = guildContext(db);
-    await store(context.db, [message(1)]);
-    const tools = createHistoryTools(context);
-    const readsAfterIngest = configReads();
-
-    await run(tools, "get_recent_messages", {});
-    await run(tools, "search_chat_history", { query: "message" });
-    await run(tools, "get_message_context", { message_id: "m1" });
-
-    expect(configReads() - readsAfterIngest).toBe(1);
   });
 });
 

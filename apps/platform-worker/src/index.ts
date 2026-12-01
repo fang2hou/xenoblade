@@ -22,7 +22,7 @@ import { handleMessageIngest } from "./history-index";
 import { handleGuildMemoryApply, handleMemory } from "./memory";
 import { handleSettings } from "./settings";
 import { handleSoulApply } from "./soul";
-import { handleChannelAllowed, handleThreadState } from "./thread-sessions";
+import { handleThreadState } from "./thread-sessions";
 import { handleThreadShouldReply } from "./thread-gate";
 
 const INTERNAL_PREFIX = "/internal/v1/";
@@ -205,13 +205,6 @@ export default {
         result,
         result.status === "ok" ? 200 : result.code === "invalid_body" ? 400 : 500,
       );
-    }
-
-    // POST /internal/v1/threads/allowed (the generation gate, asked before a thread is started)
-    if (request.method === "POST" && path === "/internal/v1/threads/allowed") {
-      const req = await readJson<unknown>(request);
-      const result = await handleChannelAllowed(env.DB, req);
-      return json(result, result.status === "ok" ? 200 : 400);
     }
 
     // POST /internal/v1/threads/should-reply (Layer 2 semantic gate for followed threads)

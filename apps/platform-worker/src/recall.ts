@@ -2,7 +2,7 @@ import type { GenerationRequest } from "@xenoblade/contracts";
 
 import { threadOf, type ContextDecision } from "./context";
 import { RECALL_POLICY } from "./context-policy";
-import { DM_SCOPE, getGuildAllowlist } from "./db";
+import { DM_SCOPE } from "./db";
 import {
   HISTORY_RETENTION_MS,
   recallCandidates,
@@ -170,7 +170,6 @@ export async function recallForTurn(
     const thread = threadOf(req);
     const candidates = await recallCandidates(db, {
       guildId: req.scopeId,
-      allowedChannels: await getGuildAllowlist(db, req.scopeId),
       publicChannelIds: req.publicChannelIds,
       resetAt: cutoff,
       containerChannelId: req.channelId,

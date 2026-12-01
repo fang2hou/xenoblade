@@ -38,7 +38,6 @@ function stored(req: MessageIngestRequest): MessageIngestResponse {
     status: "ok",
     upserted: req.upserts.length,
     deleted: req.deletes.length,
-    skipped: 0,
     rejected: 0,
     pruned: 0,
   };

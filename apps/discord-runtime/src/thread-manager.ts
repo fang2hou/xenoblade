@@ -9,8 +9,6 @@ import {
   type TextChannel,
 } from "discord.js";
 import type {
-  ChannelAllowedRequest,
-  ChannelAllowedResponse,
   GenerationRequest,
   HistoryMessage,
   SummonKind,
@@ -21,7 +19,7 @@ import type {
   ThreadShouldReplyResponse,
 } from "@xenoblade/contracts";
 
-import { checkChannelAllowed, shouldReplyInThread, threadSessionOp } from "./ai-client";
+import { shouldReplyInThread, threadSessionOp } from "./ai-client";
 import { fetchHistory } from "./history";
 
 // ── Threads started on a summon ───────────────────────────────────────────
@@ -287,8 +285,6 @@ export interface ThreadSessionsOptions {
   token: string;
   /** Sends one session request — the Worker client, unless a test stubs it. */
   send?: (req: ThreadSessionRequest) => Promise<ThreadSessionResponse>;
-  /** Asks whether the Worker answers in a channel — the Worker client, unless a test stubs it. */
-  ask?: (req: ChannelAllowedRequest) => Promise<ChannelAllowedResponse>;
   /** Asks the Layer 2 semantic gate whether an ambiguous thread-chat message is for the bot. */
   shouldReply?: (req: ThreadShouldReplyRequest) => Promise<ThreadShouldReplyResponse>;
 }
@@ -306,7 +302,6 @@ export interface ThreadSessionsOptions {
  */
 export class ThreadSessions {
   private readonly send: (req: ThreadSessionRequest) => Promise<ThreadSessionResponse>;
-  private readonly ask: (req: ChannelAllowedRequest) => Promise<ChannelAllowedResponse>;
   private readonly gate: (req: ThreadShouldReplyRequest) => Promise<ThreadShouldReplyResponse>;
   private readonly remembered = new Map<string, Remembered>();
   /**
@@ -319,7 +314,6 @@ export class ThreadSessions {
 
   constructor(options: ThreadSessionsOptions) {
     this.send = options.send ?? ((req) => threadSessionOp(req, options.workerUrl, options.token));
-    this.ask = options.ask ?? ((req) => checkChannelAllowed(req, options.workerUrl, options.token));
     this.gate =
       options.shouldReply ?? ((req) => shouldReplyInThread(req, options.workerUrl, options.token));
   }
@@ -366,28 +360,6 @@ export class ThreadSessions {
         JSON.stringify({
           event: "thread_gate_client_error",
           messageId: req.messageId,
-          detail: errorName(error),
-        }),
-      );
-      return null;
-    }
-  }
-
-  /**
-   * Whether the Worker answers in a channel at all — its guild switch and
-   * channel allowlist, as the generation gate reads them. Null when the
-   * Worker cannot be asked: a caller that acts on "no" (it starts no thread)
-   * then keeps to what it may do without the answer.
-   */
-  async isChannelAllowed(channel: ChannelAllowedRequest): Promise<boolean | null> {
-    try {
-      const response = await this.ask(channel);
-      return response.status === "ok" ? response.allowed : null;
-    } catch (error) {
-      console.log(
-        JSON.stringify({
-          event: "thread_session_error",
-          op: "check_allowed",
           detail: errorName(error),
         }),
       );

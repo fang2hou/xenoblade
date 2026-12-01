@@ -1,11 +1,10 @@
 import type {
-  ChannelAllowedResponse,
   ThreadSession,
   ThreadSessionRequest,
   ThreadSessionResponse,
 } from "@xenoblade/contracts";
 
-import { DM_SCOPE, getRuntimeConfig } from "./db";
+import { DM_SCOPE } from "./db";
 import { isRecord } from "./guards";
 
 // ── Thread sessions ───────────────────────────────────────────────────────
@@ -205,24 +204,6 @@ async function applyThreadState(
   // upsert follows the thread; set_active takes the flag it was given.
   await setThreadActive(db, request, request.op === "upsert" ? true : request.active, now);
   return getThreadSession(db, ref);
-}
-
-/**
- * `POST /internal/v1/threads/allowed`: whether the generation gate would
- * answer in a channel at all. The Runtime asks before it starts a thread
- * there. Reads the same configuration the gate does, so the two can never
- * disagree about a channel; a body that is not a well-formed request, or
- * that names the DM scope, is `invalid_body`.
- */
-export async function handleChannelAllowed(
-  db: D1Database,
-  req: unknown,
-): Promise<ChannelAllowedResponse> {
-  if (!isRecord(req) || !isId(req.guildId) || req.guildId === DM_SCOPE || !isId(req.channelId)) {
-    return { status: "error", code: "invalid_body" };
-  }
-  const config = await getRuntimeConfig(db, req.guildId, req.channelId);
-  return { status: "ok", allowed: config.enabled && config.channelAllowed };
 }
 
 /** A well-formed request, or null. Every field is checked: the body is JSON from the wire. */

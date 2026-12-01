@@ -69,9 +69,6 @@ vi.mock("../src/dm-commands", () => ({ handleDmMessage: vi.fn<typeof handleDmMes
 /** The Worker client a `ThreadSessions` sends session requests with. */
 type Send = NonNullable<ThreadSessionsOptions["send"]>;
 
-/** The Worker client a `ThreadSessions` asks about channels with. */
-type Ask = NonNullable<ThreadSessionsOptions["ask"]>;
-
 /** The Worker client a `ThreadSessions` asks for Layer 2 semantic gating with. */
 type ShouldReply = NonNullable<ThreadSessionsOptions["shouldReply"]>;
 
@@ -150,18 +147,16 @@ function respond(
   return ok(updated);
 }
 
-/** A Worker holding thread sessions in memory, which answers every channel with "allowed". */
+/** A Worker holding thread sessions in memory. */
 function fakeWorker(): {
   sessions: Map<string, ThreadSession>;
   send: Mock<Send>;
-  ask: Mock<Ask>;
   shouldReply: Mock<ShouldReply>;
 } {
   const sessions = new Map<string, ThreadSession>();
   const send = vi.fn<Send>(async (req) => respond(req, sessions));
-  const ask = vi.fn<Ask>(async () => ({ status: "ok", allowed: true }));
   const shouldReply = vi.fn<ShouldReply>(async () => ({ status: "ok", shouldReply: true }));
-  return { sessions, send, ask, shouldReply };
+  return { sessions, send, shouldReply };
 }
 
 /** A queue that keeps its tasks for the test to run one at a time. */
@@ -429,7 +424,6 @@ interface Harness {
   enqueue: Mock<(containerId: string, task: () => Promise<void>) => void>;
   sessions: Map<string, ThreadSession>;
   send: Mock<Send>;
-  ask: Mock<Ask>;
   shouldReply: Mock<ShouldReply>;
   runtime: Runtime;
   fakeClient: FakeClient;
@@ -449,7 +443,6 @@ function setup(worker = fakeWorker()): Harness {
       workerUrl: env.workerUrl,
       token: env.internalApiToken,
       send: worker.send,
-      ask: worker.ask,
       shouldReply: worker.shouldReply,
     }),
   };
@@ -530,7 +523,6 @@ describe("a summon in a text channel", () => {
 
     await handleMessageCreate(message, test.client, test.runtime);
 
-    expect(test.ask).toHaveBeenCalledWith({ guildId: GUILD, channelId: CHANNEL });
     expect(startThread).toHaveBeenCalledWith({
       name: "how do I deploy this?",
       autoArchiveDuration: 1440,
@@ -626,7 +618,6 @@ describe("a summon in a text channel", () => {
     await test.tasks[0]?.run();
 
     expect(spiesOf(message).startThread).not.toHaveBeenCalled();
-    expect(test.ask).not.toHaveBeenCalled();
     expect(requestSent().summonKind).toBe("reply-to-bot");
     expect(test.tasks[0]?.containerId).toBe("discord:g1:c1");
     expect(test.send).not.toHaveBeenCalled();
@@ -642,56 +633,6 @@ describe("a summon in a text channel", () => {
     );
 
     expect(test.enqueue).not.toHaveBeenCalled();
-  });
-
-  describe("and the Worker's gate", () => {
-    function summonThatWouldStartThread() {
-      const parent = fakeChannel("text");
-      const message = fakeSummon({ channel: parent, mentionsBot: true });
-      return { parent, message };
-    }
-
-    it("starts no thread, and says nothing, where the Worker would not answer", async () => {
-      const test = setup();
-      test.ask.mockResolvedValue({ status: "ok", allowed: false });
-      const { parent, message } = summonThatWouldStartThread();
-
-      await handleMessageCreate(message, test.client, test.runtime);
-
-      expect(spiesOf(message).startThread).not.toHaveBeenCalled();
-      expect(test.enqueue).not.toHaveBeenCalled();
-      expect(generate).not.toHaveBeenCalled();
-      expect(parent.sent).toEqual([]);
-      expect(test.send).not.toHaveBeenCalled();
-    });
-
-    it("answers in the channel, starting no thread, when the Worker cannot say", async () => {
-      const test = setup();
-      test.ask.mockRejectedValue(new Error("Worker HTTP 503"));
-      const { parent, message } = summonThatWouldStartThread();
-      vi.mocked(fetchHistory).mockResolvedValue(historyOf("m0"));
-
-      await handleMessageCreate(message, test.client, test.runtime);
-      await test.tasks[0]?.run();
-
-      expect(spiesOf(message).startThread).not.toHaveBeenCalled();
-      expect(requestSent()).toMatchObject({ channelId: CHANNEL, parentChannelId: null });
-      expect(parent.sent.map((payload) => payload.content)).toEqual(["It deploys on Fridays."]);
-    });
-
-    it("asks about the channel the summon was sent in, not one it would start", async () => {
-      const test = setup();
-      test.ask.mockResolvedValue({ status: "error", code: "invalid_body" });
-      const { message } = summonThatWouldStartThread();
-
-      await handleMessageCreate(message, test.client, test.runtime);
-
-      expect(test.ask).toHaveBeenCalledTimes(1);
-      expect(test.ask).toHaveBeenCalledWith({ guildId: GUILD, channelId: CHANNEL });
-      // An answer the Runtime cannot read is no refusal: the summon is still answered, in the channel.
-      expect(spiesOf(message).startThread).not.toHaveBeenCalled();
-      expect(test.tasks[0]?.containerId).toBe("discord:g1:c1");
-    });
   });
 });
 

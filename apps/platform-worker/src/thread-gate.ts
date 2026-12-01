@@ -7,7 +7,7 @@ import type {
   ThreadShouldReplyResponse,
 } from "@xenoblade/contracts";
 
-import { DM_SCOPE, getRuntimeConfig } from "./db";
+import { DM_SCOPE } from "./db";
 
 /** Total wall-clock budget for the lightweight semantic gate across its model chain. */
 const GATE_DEADLINE_MS = 5_000;
@@ -176,8 +176,7 @@ export function parseGateDecision(text: string): boolean | null {
  * Lightweight Layer 2 semantic gate for ambiguous `thread-chat` messages in a
  * followed thread (`POST /internal/v1/threads/should-reply`).
  *
- * Checks the guild/channel runtime gate first (zero LLM cost when disabled),
- * then queries the `summarization` model chain for a short JSON verdict. Logs
+ * Queries the `summarization` model chain for a short JSON verdict. Logs
  * carry metadata only — never message text.
  */
 export async function handleThreadShouldReply(
@@ -187,11 +186,6 @@ export async function handleThreadShouldReply(
   const req = parseRequest(body);
   if (req === null) {
     return { status: "error", code: "invalid_body" };
-  }
-
-  const runtime = await getRuntimeConfig(env.DB, req.scopeId, req.channelId, req.parentChannelId);
-  if (!runtime.enabled || !runtime.channelAllowed) {
-    return { status: "ok", shouldReply: false };
   }
 
   if (req.content.trim() === "" && !req.hasAttachments) {
