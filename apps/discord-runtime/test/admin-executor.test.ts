@@ -22,7 +22,7 @@ const BOT_MANAGED_ROLE = "300000000000000003";
 
 type RestFn = (...args: unknown[]) => Promise<unknown>;
 
-function makeClient(): {
+function makeClient(nicknames: Record<string, string> = {}): {
   client: AdminDiscordClient;
   rest: {
     get: Mock<RestFn>;
@@ -57,7 +57,22 @@ function makeClient(): {
       cache: {
         get: (id) =>
           id === ADMIN.guildId
-            ? { roles: { botRoleFor: () => ({ id: BOT_MANAGED_ROLE }) } }
+            ? {
+                roles: { botRoleFor: () => ({ id: BOT_MANAGED_ROLE }) },
+                members: {
+                  cache: new Map(),
+                  fetch: async (options: unknown) => {
+                    const ids = (options as { user: string[] }).user;
+                    return new Map(
+                      ids.flatMap((userId) =>
+                        nicknames[userId] === undefined
+                          ? []
+                          : [[userId, { id: userId, displayName: nicknames[userId] }] as const],
+                      ),
+                    );
+                  },
+                } as never,
+              }
             : undefined,
       },
     },
@@ -124,6 +139,11 @@ function messagePage(from: number, count: number, minutesApart = 10) {
   });
 }
 
+function messageBy(n: number, author: Record<string, string>, content: string) {
+  const [base] = messagePage(n, 1);
+  return { ...base, author, content };
+}
+
 describe("paged message reads", () => {
   const path = `/channels/${TARGET_CHANNEL}/messages`;
 
@@ -153,6 +173,38 @@ describe("paged message reads", () => {
     expect(lines[0]).toContain("Ann: message 701");
     expect(lines.at(-1)).toContain("Ann: message 1000");
     expect(data.nextBefore).toBe(String(900_000_000_000_000_000n + 701n));
+  });
+
+  it("names speakers by server nickname, then display name, then username", async () => {
+    const { client, rest } = makeClient({ "5": "Annie (mod)", "6": "Bob G" });
+    rest.get.mockResolvedValueOnce([
+      messageBy(3, { id: "7", username: "carol_x" }, "c"),
+      messageBy(2, { id: "6", username: "bob", global_name: "Bob" }, "b"),
+      messageBy(1, { id: "5", username: "ann", global_name: "Ann" }, "a"),
+    ]);
+
+    const [result] = await executeDiscordReads(client, ADMIN, [
+      { id: "p", path, paging: { maxPages: 1 } },
+    ]);
+
+    const lines = ((result?.data ?? {}) as { transcript: string }).transcript.split("\n");
+    expect(lines[0]).toContain(" Annie (mod): a");
+    expect(lines[1]).toContain(" Bob G: b");
+    expect(lines[2]).toContain(" carol_x: c");
+  });
+
+  it("tells accounts that share a label apart", async () => {
+    const { client, rest } = makeClient({ "1005": "Sam", "1006": "Sam" });
+    rest.get.mockResolvedValueOnce([
+      messageBy(2, { id: "1006", username: "x" }, "b"),
+      messageBy(1, { id: "1005", username: "y" }, "a"),
+    ]);
+    const [result] = await executeDiscordReads(client, ADMIN, [
+      { id: "p", path, paging: { maxPages: 1 } },
+    ]);
+    const { transcript } = (result?.data ?? {}) as { transcript: string };
+    expect(transcript).toContain(" Sam #1005: a");
+    expect(transcript).toContain(" Sam #1006: b");
   });
 
   it("stops at the since boundary and at the channel start", async () => {

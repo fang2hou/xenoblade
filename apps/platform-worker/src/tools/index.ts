@@ -43,6 +43,7 @@ export function createFirstPartyTools(env: Env, req: GenerationRequest, resetAt:
       channelId: req.channelId,
       parentChannelId: req.parentChannelId ?? null,
       ...(req.publicChannelIds === undefined ? {} : { publicChannelIds: req.publicChannelIds }),
+      ...(req.authorLabels === undefined ? {} : { authorLabels: req.authorLabels }),
       resetAt,
     }),
     ...createInteractionTools({ db: env.DB, req, resetAt }),

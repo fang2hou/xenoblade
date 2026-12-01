@@ -465,6 +465,7 @@ async function runGeneration(
     channelId: target.channelId,
     parentChannelId,
     ...(publicIds === undefined ? {} : { publicChannelIds: publicIds }),
+    authorLabels: Object.fromEntries(labels),
     ...(adminProtectedIds === null
       ? {}
       : { adminMode: true, adminProtectedChannelIds: adminProtectedIds }),

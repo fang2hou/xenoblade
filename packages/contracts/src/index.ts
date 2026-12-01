@@ -101,6 +101,12 @@ export interface GenerationRequest {
    * is no longer readable. Omitted in a DM.
    */
   publicChannelIds?: string[];
+  /**
+   * The Runtime's current label (ADR-017: server nickname, display name,
+   * username) for each account of the conversation, by author id. The history
+   * tools report these in place of the name stored with an older message.
+   */
+  authorLabels?: Record<string, string>;
   userId: string;
   userDisplayName: string;
   summonKind: SummonKind;

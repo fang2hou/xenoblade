@@ -25,6 +25,8 @@ export interface HistoryToolContext {
    * got into the index.
    */
   publicChannelIds?: string[];
+  /** Current label per author id; wins over the name stored with a message. */
+  authorLabels?: Readonly<Record<string, string>>;
   /**
    * The triggering user's context watermark for the channel the generation
    * runs in (ADR-014): messages of that channel older than it were truncated
@@ -248,13 +250,20 @@ function contentCap(count: number): number {
 /**
  * One stored message as the model sees it, its text cut to `cap` characters.
  */
-function toToolMessage(message: IndexedMessage, cap: number): HistoryToolMessage {
+function toToolMessage(
+  message: IndexedMessage,
+  cap: number,
+  authorLabels?: Readonly<Record<string, string>>,
+): HistoryToolMessage {
   const text = message.content;
   return {
     messageId: message.messageId,
     channelId: message.channelId,
     authorId: message.authorId,
-    authorName: message.authorName,
+    authorName:
+      (!message.isBot && Object.hasOwn(authorLabels ?? {}, message.authorId)
+        ? authorLabels?.[message.authorId]
+        : undefined) ?? message.authorName,
     isBot: message.isBot,
     content:
       text.length <= cap ? text : `${Array.from(text).slice(0, cap).join("")}${TRUNCATED_MARK}`,
@@ -263,9 +272,12 @@ function toToolMessage(message: IndexedMessage, cap: number): HistoryToolMessage
   };
 }
 
-function toToolMessages(messages: readonly IndexedMessage[]): HistoryToolMessage[] {
+function toToolMessages(
+  messages: readonly IndexedMessage[],
+  authorLabels?: Readonly<Record<string, string>>,
+): HistoryToolMessage[] {
   const cap = contentCap(messages.length);
-  return messages.map((message) => toToolMessage(message, cap));
+  return messages.map((message) => toToolMessage(message, cap, authorLabels));
 }
 
 /** One metadata-only log line per history read: ids, counts, and timing — never a query, a name, or message text. */
@@ -353,7 +365,7 @@ function createRecentMessagesTool(scope: HistoryScope) {
           limit,
         });
         logRead("get_recent_messages", scope, channelId, startedAt, messages.length);
-        return { messages: toToolMessages(messages) };
+        return { messages: toToolMessages(messages, scope.authorLabels) };
       } catch (error) {
         logReadFailed("get_recent_messages", scope, startedAt, error);
         return READ_FAILED;
@@ -424,7 +436,7 @@ function createSearchTool(scope: HistoryScope) {
           limit,
         });
         logRead("search_chat_history", scope, input.channel_id, startedAt, messages.length);
-        return { messages: toToolMessages(messages) };
+        return { messages: toToolMessages(messages, scope.authorLabels) };
       } catch (error) {
         logReadFailed("search_chat_history", scope, startedAt, error);
         return READ_FAILED;
@@ -473,7 +485,7 @@ function createMessageContextTool(scope: HistoryScope) {
         const cap = contentCap(context.length);
         return {
           messages: context.map((message) => ({
-            ...toToolMessage(message, cap),
+            ...toToolMessage(message, cap, scope.authorLabels),
             isAnchor: message.isAnchor,
           })),
         };
