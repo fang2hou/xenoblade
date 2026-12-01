@@ -104,7 +104,7 @@ export function authorDisplayName(message: {
 function attachmentMarkers(message: Message): string[] {
   const attachments = message.attachments;
   if (attachments === undefined || attachments.size === 0) return [];
-  const isVoice = message.flags?.has(MessageFlags.IsVoiceMessage) === true;
+  const isVoice = message.flags?.has(MessageFlags.IsVoiceMessage) ?? false;
   return [...attachments.values()].map((attachment) => {
     const type = attachment.contentType ?? "";
     if (type.startsWith("image/")) return `[Image: ${attachment.url}]`;
