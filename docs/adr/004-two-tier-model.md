@@ -36,6 +36,8 @@ _Amendment (2026-11-25):_ Review Trigger #1 has fired for two of the roles. `dee
 
 _Amendment (2026-11-26):_ Review Trigger #2 has fired for DeepSeek routing (PR #33 and PR #35). When `HYPER_API_KEY` is configured, `packages/ai` routes `generation` and `summarization` (and `vision` when `OPENROUTER_API_KEY` is absent) through Charm Hyper's OpenAI-compatible endpoint (`deepseek-v4.1-flash-1017-economy` primary, `deepseek-v4.1-flash-1017` fallback) via `@ai-sdk/openai-compatible`, keeping OpenRouter as a cross-provider fallback when both keys are present. `resolveMaxOutputTokens` clamps every call to verified per-provider output token ceilings so elevated budgets never trigger upstream 400 errors on fallback models.
 
+_Amendment (2026-12-01):_ models are now resolved through an AI SDK provider registry (`createProviderRegistry` over Charm Hyper and OpenRouter, only for providers whose key is set) in `packages/ai`. A model is a `provider:model` id; the `{ id, provider }` shape of the default chains stays valid (ADR-018 removed the `MODEL_CONFIG` override, so there is no operator-supplied shape to migrate). Per-model request options (Hyper `reasoning_effort`; OpenRouter `session_id`, provider routing, `reasoning`) travel as per-call `providerOptions` attached by `wrapLanguageModel`, and the Hyper `transformRequestBody` keeps only the output-token ceiling backstop. Roles and chains are unchanged, and the "routed through OpenRouter" wording in the Decision is superseded by this and the 2026-11-26 amendment. Plan: [ai-sdk-migration](../proposals/ai-sdk-migration.md).
+
 ## Alternatives Considered
 
 ### One model for all roles
