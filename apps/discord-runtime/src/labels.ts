@@ -5,7 +5,7 @@ import type { HistoryMessage } from "@xenoblade/contracts";
 const MAX_MEMBER_LOOKUPS = 25;
 const MEMBER_LOOKUP_TIMEOUT_MS = 1_500;
 
-type MemberSource = Pick<Guild, "members">;
+type MemberSource = { members: Pick<Guild["members"], "cache" | "fetch"> };
 
 /**
  * Resolve each author of a conversation to one label (ADR-017): the guild
@@ -29,22 +29,35 @@ export async function resolveAuthorLabels(
   }
   carried.delete(trigger.userId);
 
+  return disambiguate(await resolveMemberNames(guild, carried), trigger);
+}
+
+/**
+ * One name per account by the ADR-017 chain, read from the member cache and
+ * then one batched lookup for the accounts the cache lacks. `fallbacks` holds
+ * the name each account already carries (a username, a snapshot); it stays
+ * for anyone who left the guild or whose lookup failed.
+ */
+export async function resolveMemberNames(
+  guild: MemberSource | null | undefined,
+  fallbacks: ReadonlyMap<string, string>,
+  maxLookups = MAX_MEMBER_LOOKUPS,
+): Promise<Map<string, string>> {
   const resolved = new Map<string, string>();
   const missing: string[] = [];
-  for (const [id, name] of carried) {
+  for (const [id, name] of fallbacks) {
     const cached = guild?.members?.cache?.get(id);
     if (cached === undefined) missing.push(id);
     resolved.set(id, cached?.displayName || name);
   }
 
   if (guild?.members !== undefined && missing.length > 0) {
-    const fetched = await fetchMembers(guild, missing.slice(0, MAX_MEMBER_LOOKUPS));
+    const fetched = await fetchMembers(guild, missing.slice(0, maxLookups));
     for (const member of fetched) {
       if (member.displayName !== "") resolved.set(member.id, member.displayName);
     }
   }
-
-  return disambiguate(resolved, trigger);
+  return resolved;
 }
 
 async function fetchMembers(guild: MemberSource, ids: string[]): Promise<GuildMember[]> {
@@ -66,11 +79,13 @@ async function fetchMembers(guild: MemberSource, ids: string[]): Promise<GuildMe
   }
 }
 
-function disambiguate(
+export function disambiguate(
   labels: Map<string, string>,
-  trigger: { userId: string; label: string },
+  trigger?: { userId: string; label: string },
 ): Map<string, string> {
-  const owners = new Map<string, string[]>([[trigger.label, [trigger.userId]]]);
+  const owners = new Map<string, string[]>(
+    trigger === undefined ? [] : [[trigger.label, [trigger.userId]]],
+  );
   for (const [id, label] of labels) owners.set(label, [...(owners.get(label) ?? []), id]);
 
   const result = new Map<string, string>();
@@ -78,7 +93,7 @@ function disambiguate(
     const sharing = owners.get(label) ?? [];
     result.set(id, sharing.length > 1 ? `${label} #${id.slice(-4)}` : label);
   }
-  result.set(trigger.userId, trigger.label);
+  if (trigger !== undefined) result.set(trigger.userId, trigger.label);
   return result;
 }
 

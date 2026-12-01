@@ -1,4 +1,4 @@
-import { DiscordAPIError, type Client, type RouteLike } from "discord.js";
+import { DiscordAPIError, type Client, type Guild, type RouteLike } from "discord.js";
 import {
   ADMIN_MAX_MESSAGE_PAGES,
   type AdminActionPlan,
@@ -9,6 +9,7 @@ import {
 } from "@xenoblade/contracts";
 
 import type { AdminRuntimeConfig } from "./env";
+import { disambiguate, resolveMemberNames } from "./labels";
 
 const SNOWFLAKE_RE = /^\d{17,20}$/;
 const UNSAFE_PATH_CHARS = /[\s?#\\]|%2e|%2f|%5c/i;
@@ -54,9 +55,12 @@ export interface AdminDiscordClient {
   readonly rest: Pick<Client["rest"], "get" | "post" | "patch" | "put" | "delete">;
   readonly guilds: {
     readonly cache: {
-      get(
-        id: string,
-      ): { readonly roles?: { botRoleFor?(botId: string): { id: string } | null } } | undefined;
+      get(id: string):
+        | {
+            readonly roles?: { botRoleFor?(botId: string): { id: string } | null };
+            readonly members?: Pick<Guild["members"], "cache" | "fetch">;
+          }
+        | undefined;
     };
   };
   readonly channels: {
@@ -295,10 +299,32 @@ function str(value: unknown): string | undefined {
   return typeof value === "string" ? value : undefined;
 }
 
+/** What a REST message says about its author alone: no server nickname travels with it. */
+function restAuthorName(author: Record<string, unknown>): string {
+  return str(author.global_name) ?? str(author.username) ?? str(author.id) ?? "unknown";
+}
+
+/** Distinct authors one transcript names, with the name their messages carry. */
+function collectAuthorNames(messages: readonly Record<string, unknown>[]): Map<string, string> {
+  const names = new Map<string, string>();
+  for (const message of messages) {
+    const author = isPlainRecord(message.author) ? message.author : {};
+    const id = str(author.id);
+    if (id !== undefined && !names.has(id)) names.set(id, restAuthorName(author));
+  }
+  return names;
+}
+
+/** Most distinct authors looked up as guild members for one transcript. */
+const MAX_TRANSCRIPT_AUTHOR_LOOKUPS = 100;
+
 /** One Discord message rendered as a single transcript line, or null for an empty system message. */
-function renderTranscriptLine(message: Record<string, unknown>): string | null {
+function renderTranscriptLine(
+  message: Record<string, unknown>,
+  labels: ReadonlyMap<string, string> = new Map(),
+): string | null {
   const author = isPlainRecord(message.author) ? message.author : {};
-  const name = str(author.global_name) ?? str(author.username) ?? str(author.id) ?? "unknown";
+  const name = labels.get(str(author.id) ?? "") ?? restAuthorName(author);
   const stamp = (str(message.timestamp) ?? "").slice(0, 16).replace("T", " ");
   const raw = (str(message.content) ?? "").replaceAll(/\s+/g, " ").trim();
   const text =
@@ -332,6 +358,7 @@ function renderTranscriptLine(message: Record<string, unknown>): string | null {
 async function readMessagePages(
   client: AdminDiscordClient,
   channelId: string,
+  guildId: string,
   req: DiscordReadRequest,
   paging: NonNullable<DiscordReadRequest["paging"]>,
 ): Promise<{ ok: true; data: unknown } | { ok: false; error: string }> {
@@ -342,7 +369,7 @@ async function readMessagePages(
     return { ok: false, error: "invalid_before_cursor" };
   }
   const maxPages = Math.min(ADMIN_MAX_MESSAGE_PAGES, Math.max(1, Math.floor(paging.maxPages)));
-  const newestFirst: string[] = [];
+  const kept: Record<string, unknown>[] = [];
   let cursor: string | undefined = before;
   let chars = 0;
   let pages = 0;
@@ -372,7 +399,7 @@ async function readMessagePages(
           stopped = "payload_budget";
           break scan;
         }
-        newestFirst.push(line);
+        kept.push(item);
         chars += line.length + 1;
       }
       fetched += 1;
@@ -385,6 +412,16 @@ async function readMessagePages(
       break;
     }
   }
+
+  const members = client.guilds.cache.get(guildId)?.members;
+  const labels = disambiguate(
+    await resolveMemberNames(
+      members === undefined ? null : { members },
+      collectAuthorNames(kept),
+      MAX_TRANSCRIPT_AUTHOR_LOOKUPS,
+    ),
+  );
+  const newestFirst = kept.flatMap((item) => renderTranscriptLine(item, labels) ?? []);
 
   return {
     ok: true,
@@ -476,7 +513,7 @@ async function runDiscordReads(
           route.segments.length === 3 &&
           route.segments[2] === "messages";
         const paged = isMessages
-          ? await readMessagePages(client, route.targetId, req, req.paging)
+          ? await readMessagePages(client, route.targetId, admin.guildId, req, req.paging)
           : ({ ok: false, error: "paging_only_for_channel_messages" } as const);
         results.push({
           id: req.id,

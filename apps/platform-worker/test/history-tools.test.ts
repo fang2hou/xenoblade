@@ -181,6 +181,30 @@ describe("get_recent_messages", () => {
     expect(messagesOf(output).some((m) => "isAnchor" in m)).toBe(false);
   });
 
+  it("reports the Runtime's current label for a human author, never for the bot", async () => {
+    const context = {
+      ...guildContext(),
+      authorLabels: { "u-alice": "Alice (server nick)", "bot-id": "Hijack" },
+    };
+    await store(context.db, [
+      message(1),
+      message(2, { authorId: "bot-id", authorName: "Xenoblade", isBot: true }),
+      message(3, { authorId: "u-zed", authorName: "Zed" }),
+    ]);
+
+    const output = await run<HistoryToolOutput>(
+      createHistoryTools(context),
+      "get_recent_messages",
+      {},
+    );
+
+    expect(messagesOf(output).map((m) => m.authorName)).toEqual([
+      "Alice (server nick)",
+      "Xenoblade",
+      "Zed",
+    ]);
+  });
+
   it("reads the channel it is told to read", async () => {
     const context = guildContext();
     await store(context.db, [message(1), message(2, { channelId: C2 })]);

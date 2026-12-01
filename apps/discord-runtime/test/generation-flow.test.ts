@@ -551,6 +551,7 @@ describe("a summon in a text channel", () => {
       channelId: THREAD,
       parentChannelId: CHANNEL,
       publicChannelIds: [],
+      authorLabels: { [USER]: "User" },
       userId: USER,
       userDisplayName: "User",
       summonKind: "user-mention",
