@@ -1,6 +1,6 @@
 # ADR-003: Single-Shot Generation Protocol
 
-- **Status**: Accepted (amended 2026-08-16 and 2026-11-25 — see [Amendment (2026-08-16)](#amendment-2026-08-16) and [Amendment (2026-11-25)](#amendment-2026-11-25))
+- **Status**: Accepted (amended 2026-08-16, 2026-11-25, and 2026-12-01 — see [Amendment (2026-08-16)](#amendment-2026-08-16), [Amendment (2026-11-25)](#amendment-2026-11-25), and [Amendment (2026-12-01)](#amendment-2026-12-01))
 - **Date**: 2026-08-12
 
 ## Context
@@ -104,6 +104,16 @@ A summon in a server is answered in a thread the bot keeps following, and a repl
 **Negative:** a started thread is a new container, with its own history and budget; the Worker stores two more tables (`thread_sessions`, `container_last_turns`); a continuation is a second full generation — the model re-reads the conversation, since nothing of the first turn's tool results carries over.
 
 **Neutral:** an `ask_user` turn records no turn for `retry_last_reply`, and a thread the Worker cannot be asked about reads as unfollowed.
+
+## Amendment (2026-12-01)
+
+Thread anchors (Amendment 2026-11-25, Auto-started threads §2) are no longer one-shot. Superseded by [ADR-017](./017-context-assembly.md) for guilds with `CONTEXT_ASSEMBLY` enabled:
+
+1. The thread session records the **id** the thread was started from (`anchor_before_id` — an id, never text), and every turn re-reads the parent channel's messages older than it, not only the first.
+2. Parent context shares the generation's token budget (at most 15%, shrinking as the thread's own history fills the window) instead of "crowding out the oldest anchors first" under message-count limits.
+3. The parent's context truncation (ADR-014) applies to those anchors.
+
+The single-shot protocol itself is unchanged: this only changes what a generation reads.
 
 ## Review Triggers
 
