@@ -583,6 +583,51 @@ describe("retry_last_reply", () => {
     expect(output).toMatchObject({ status: "ok", previousUserPrompt: "What is the release day?" });
   });
 
+  it("retries a thread's starter request when its first turn never completed, not a parent question", async () => {
+    const roles = message({
+      id: "p1",
+      isBot: false,
+      authorId: "u1",
+      text: "What roles exist?",
+      createdAt: 1,
+    });
+    const starter = message({
+      id: "t1",
+      isBot: false,
+      authorId: "u1",
+      text: "Summarize last week",
+      createdAt: 2,
+    });
+    const output = await runTool(
+      { ...THREAD, anchorHistory: [roles, starter], history: [] },
+      "retry_last_reply",
+      {},
+    );
+    expect(output).toEqual({
+      status: "ok",
+      previousUserPrompt: "Summarize last week",
+      previousAssistantReply: "",
+      instruction: "",
+    });
+  });
+
+  it("retries the starter past a failure notice in a thread", async () => {
+    const starter = message({
+      id: "t1",
+      isBot: false,
+      authorId: "u1",
+      text: "Summarize last week",
+      createdAt: 2,
+    });
+    const fail = message({ id: "f", isBot: true, authorId: "bot", text: "failed", createdAt: 3 });
+    const output = await runTool({ ...THREAD, history: [starter, fail] }, "retry_last_reply", {});
+    expect(output).toMatchObject({
+      status: "ok",
+      previousUserPrompt: "Summarize last week",
+      previousAssistantReply: "failed",
+    });
+  });
+
   it("finds nothing to redo without a bot reply to redo", async () => {
     expect(await runTool({ ...CHANNEL, history: [] }, "retry_last_reply")).toEqual({
       status: "no_previous_turn",

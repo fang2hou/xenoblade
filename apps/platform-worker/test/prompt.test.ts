@@ -235,3 +235,22 @@ describe("SAFETY_SYSTEM addressing rule", () => {
     expect(SAFETY_SYSTEM).toContain('`channel_id: "parent"`');
   });
 });
+
+describe("parent-channel anchors", () => {
+  it("marks parent turns as background but not the thread's starter", () => {
+    const parent: HistoryMessage = { ...history[0]!, id: "p1", text: "What roles exist?" };
+    const starter: HistoryMessage = { ...history[0]!, id: "t1", text: "Summarize last week" };
+    const messages = buildGenerationMessages(
+      request({
+        containerId: "discord:g1:c1:t1",
+        channelId: "t1",
+        anchorHistory: [parent, starter],
+      }),
+      { mode: "thread", messages: [parent, starter] },
+      "",
+    );
+    const text = JSON.stringify(messages);
+    expect(text).toContain("(parent channel, background) What roles exist?");
+    expect(text).not.toContain("(parent channel, background) Summarize last week");
+  });
+});

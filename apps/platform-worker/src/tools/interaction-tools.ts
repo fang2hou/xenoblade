@@ -303,6 +303,27 @@ function lastExchangedTurn(
 }
 
 /**
+ * A thread whose first turn never completed has no reply to redo, but it
+ * still has a request: the starter it was opened for. Read from the thread's
+ * own history only — never the parent channel's discussion, which is
+ * background and may hold unrelated questions.
+ */
+function threadStarterTurn(
+  req: GenerationRequest,
+  history: readonly HistoryMessage[],
+  resetAt: number,
+): PreviousTurn | null {
+  if (req.parentChannelId == null) return null;
+  const starter = [...history, ...(req.anchorHistory ?? [])].find(
+    (message) => message.id === req.channelId,
+  );
+  if (starter === undefined || starter.isBot || starter.text.trim() === "") return null;
+  if (!isWithinContext(req, starter, resetAt)) return null;
+  const lastReply = history.findLast((message) => message.isBot && message.text.trim() !== "");
+  return { userPrompt: starter.text, assistantReply: lastReply?.text ?? "" };
+}
+
+/**
  * `retry_last_reply`: show the model the conversation's latest turn — the
  * user's prompt and the bot's reply — so it can answer that prompt again, as
  * a new message. In a guild the turn comes from `container_last_turns`, and
@@ -355,6 +376,7 @@ function createRetryLastReplyTool(context: InteractionToolContext) {
         }
       }
       turn ??= lastExchangedTurn(req, req.history, resetAt);
+      turn ??= threadStarterTurn(req, req.history, resetAt);
       if (turn === null) return { status: "no_previous_turn" };
       return {
         status: "ok",
