@@ -62,6 +62,42 @@ describe("fetchHistory", () => {
     );
   });
 
+  it("keeps a message that is only attachments, with one marker per attachment", async () => {
+    const history = await fetchHistory(
+      fakeChannel([
+        {
+          id: "voice",
+          content: "",
+          flags: { has: () => true },
+          attachments: new Map([
+            [
+              "a1",
+              {
+                url: "https://cdn/x/voice-message.ogg",
+                name: "voice-message.ogg",
+                contentType: "audio/ogg",
+              },
+            ],
+          ]),
+        },
+        {
+          id: "files",
+          content: "see these",
+          createdTimestamp: 1,
+          attachments: new Map([
+            ["a2", { url: "https://cdn/x/a.png", name: "a.png", contentType: "image/png" }],
+            ["a3", { url: "https://cdn/x/song.mp3", name: "song.mp3", contentType: "audio/mpeg" }],
+            ["a4", { url: "https://cdn/x/r.pdf", name: "r.pdf", contentType: "application/pdf" }],
+          ]),
+        },
+      ]).channel,
+    );
+    expect(history.map((m) => [m.id, m.text])).toEqual([
+      ["files", "see these\n[Image: https://cdn/x/a.png]\n[Audio: song.mp3]\n[Attachment: r.pdf]"],
+      ["voice", "[Voice message]"],
+    ]);
+  });
+
   it("maps each message to the wire shape the Worker reads", async () => {
     const history = await fetchHistory(
       fakeChannel([

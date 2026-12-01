@@ -1,4 +1,5 @@
 import {
+  MessageFlags,
   type DMChannel,
   type Message,
   type Snowflake,
@@ -17,7 +18,7 @@ const FETCH_LIMIT = 100;
  * Fetch recent channel history and map it to wire {@link HistoryMessage}s.
  *
  * Fetches up to `limit` messages (discord.js returns newest-first), drops
- * messages with empty content, and returns the result in chronological
+ * messages with neither text nor attachments, and returns the result in chronological
  * (oldest-first) order for the Worker. With
  * `before`, only messages older than that message's id are fetched — never
  * the message itself, nor anything posted after it.
@@ -39,7 +40,7 @@ export async function fetchHistory(
   });
 
   const recent = [...fetched.values()]
-    .filter((msg) => msg.content.trim() !== "")
+    .filter((msg) => msg.content.trim() !== "" || attachmentMarkers(msg).length > 0)
     .toReversed()
     .map(toHistoryMessage);
 
@@ -99,24 +100,32 @@ export function authorDisplayName(message: {
   return message.member?.displayName || message.author.displayName || message.author.username;
 }
 
-function formatStarterText(message: Message): string {
-  const base = message.content.trim();
-  const attachmentRefs =
-    message.attachments && message.attachments.size > 0
-      ? [...message.attachments.values()].map((att) =>
-          att.contentType?.startsWith("image/")
-            ? `[Image: ${att.url}]`
-            : `[Attachment: ${att.name ?? att.url}]`,
-        )
-      : [];
-  if (attachmentRefs.length === 0) return message.content;
-  return base === ""
-    ? attachmentRefs.join("\n")
-    : `${message.content}\n${attachmentRefs.join("\n")}`;
+/** One line per attachment, so a message that is only a picture, a file, or a voice message still reads as one. */
+function attachmentMarkers(message: Message): string[] {
+  const attachments = message.attachments;
+  if (attachments === undefined || attachments.size === 0) return [];
+  const isVoice = message.flags?.has(MessageFlags.IsVoiceMessage) ?? false;
+  return [...attachments.values()].map((attachment) => {
+    const type = attachment.contentType ?? "";
+    if (type.startsWith("image/")) return `[Image: ${attachment.url}]`;
+    if (type.startsWith("audio/")) {
+      return isVoice ? "[Voice message]" : `[Audio: ${attachment.name ?? attachment.url}]`;
+    }
+    return `[Attachment: ${attachment.name ?? attachment.url}]`;
+  });
+}
+
+/** What a message said and showed, as the model reads it: its text, then one marker per attachment. */
+function messageText(message: Message): string {
+  const markers = attachmentMarkers(message);
+  if (markers.length === 0) return message.content;
+  return message.content.trim() === ""
+    ? markers.join("\n")
+    : `${message.content}\n${markers.join("\n")}`;
 }
 
 function toStarterHistoryMessage(message: Message): HistoryMessage | null {
-  const text = formatStarterText(message);
+  const text = messageText(message);
   if (text.trim() === "") return null;
   return {
     id: message.id,
@@ -132,7 +141,7 @@ function toHistoryMessage(message: Message): HistoryMessage {
   const replyToId = message.reference?.messageId;
   return {
     id: message.id,
-    text: message.content,
+    text: messageText(message),
     authorId: message.author.id,
     authorName: authorDisplayName(message),
     isBot: message.author.bot,

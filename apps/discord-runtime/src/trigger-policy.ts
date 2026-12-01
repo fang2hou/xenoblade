@@ -5,12 +5,22 @@ import type { SummonKind } from "@xenoblade/contracts";
 export interface TriggerDecision {
   kind: SummonKind;
   /**
-   * Set only for a bare mention (the message is just `<@botId>` with no other
-   * content) when a recent prior message from the same user was found. The
-   * caller should use this message's content as the trigger instead.
+   * Set only for a mention-only message (just `<@botId>` or a watched role,
+   * no other content) when the same author's immediately preceding messages
+   * were found, oldest first. Together they are the request the mention is
+   * addressed to: the caller folds their text and attachments into the turn.
    */
-  fallbackMessage?: Message;
+  fallbackMessages?: Message[];
 }
+
+/** How far before a mention-only message the author's own messages still count as its request. */
+export const FOLD_WINDOW_MS = 120_000;
+
+/** Most messages folded into the request of a mention-only message. */
+export const FOLD_MAX_MESSAGES = 3;
+
+/** Messages inspected when looking for what a mention-only message refers to. */
+const FOLD_SCAN_LIMIT = 20;
 
 /** Why Layer 1 deterministically skipped an un-summoned message in a followed thread. */
 export type ThreadSkipReason = "reply-to-other" | "leading-mention" | "system-message";
@@ -48,8 +58,9 @@ function isReplyReference(message: Message): boolean {
  *  (b) mention of a watched role,
  *  (c) a reply to one of the bot's messages.
  *
- * A bare mention — only `<@botId>` with no other text — falls back to the
- * user's most recent prior message in the same channel.
+ * A bare mention — only `<@botId>` (or a watched role) with no other text —
+ * is addressed to what the same author said just before it: see
+ * {@link findPrecedingRequest}.
  *
  * Async because resolving a reply-to-bot may require one REST fetch when the
  * referenced message author is not already present in the payload.
@@ -76,10 +87,8 @@ async function evaluateTriggerInternal(
   // (a) Direct user mention of the bot.
   if (message.mentions.users.has(botId)) {
     if (isBareMention(message.content)) {
-      const fallback = await findLastUserMessage(message);
-      if (fallback) {
-        return { kind: "user-mention", fallbackMessage: fallback };
-      }
+      const fallbackMessages = await findPrecedingRequest(message, botId);
+      if (fallbackMessages.length > 0) return { kind: "user-mention", fallbackMessages };
     }
     return { kind: "user-mention" };
   }
@@ -89,6 +98,10 @@ async function evaluateTriggerInternal(
     const mentionedRoles = message.mentions.roles;
     for (const roleId of roleIds) {
       if (mentionedRoles.has(roleId)) {
+        if (isMentionOnly(message.content)) {
+          const fallbackMessages = await findPrecedingRequest(message, botId);
+          if (fallbackMessages.length > 0) return { kind: "role-mention", fallbackMessages };
+        }
         return { kind: "role-mention" };
       }
     }
@@ -229,45 +242,89 @@ export function hasLeadingOtherMention(
   return sawOther;
 }
 
-/**
- * A bare mention is a message whose text is only mention tokens
- * (`<@123>`, `<@&role>`, `<#channel>`) with nothing else. The bot then reads
- * the user's most recent prior message instead. Ported from the bot-worker
- * `isBareMention`.
- */
-export function isBareMention(content: string): boolean {
-  if (!/<@!?\d+>/.test(content)) return false;
-  const stripped = content
+function stripMentions(content: string): string {
+  return content
     .replace(/<@!?\d+>/g, "")
     .replace(/<@&\d+>/g, "")
     .replace(/<#\d+>/g, "")
     .trim();
-  return stripped.length === 0;
 }
 
 /**
- * Find the user's most recent prior message in the same channel, excluding the
- * current message. Returns `null` on fetch failure or when none exists.
+ * A bare mention is a message whose text is only mention tokens
+ * (`<@123>`, `<@&role>`, `<#channel>`) around at least one user mention,
+ * with nothing else. The bot then reads what the author said just before it.
+ * Ported from the bot-worker `isBareMention`.
  */
-export async function findLastUserMessage(message: Message): Promise<Message | null> {
+export function isBareMention(content: string): boolean {
+  return /<@!?\d+>/.test(content) && stripMentions(content) === "";
+}
+
+/** A message whose text is only mention tokens, of users or roles, with at least one. */
+export function isMentionOnly(content: string): boolean {
+  return /<@[!&]?\d+>/.test(content) && stripMentions(content) === "";
+}
+
+/** Whether a message says anything: text, or something attached. */
+function hasMaterial(message: Message): boolean {
+  return message.content.trim() !== "" || (message.attachments?.size ?? 0) > 0;
+}
+
+/**
+ * What a mention-only message is addressed to, oldest first. A reply to
+ * the author's own earlier message is addressed to that message. Otherwise it
+ * is the author's messages within {@link FOLD_WINDOW_MS} just before it, at
+ * most {@link FOLD_MAX_MESSAGES}: someone sending a voice message or a picture
+ * and then pinging the bot is asking about it. The walk stops at a bot's
+ * message (the author's earlier words were answered) and at the author's
+ * earlier mention of the bot (it already summoned the bot). Empty on any fetch
+ * failure, or when nothing qualifies.
+ */
+export async function findPrecedingRequest(message: Message, botId: string): Promise<Message[]> {
   try {
-    const fetched = await message.channel?.messages.fetch({ limit: 20 });
-    // discord.js returns newest-first; return the first prior match.
+    const replied = await repliedOwnMessage(message);
+    if (replied !== null) return [replied];
+
+    const fetched = await message.channel?.messages.fetch({
+      limit: FOLD_SCAN_LIMIT,
+      before: message.id,
+    });
+    const found: Message[] = [];
+    // discord.js returns newest-first.
     for (const prior of fetched?.values() ?? []) {
-      if (prior.id !== message.id && prior.author.id === message.author.id && !prior.author.bot) {
-        return prior;
-      }
+      if (prior.id === message.id) continue;
+      if (message.createdTimestamp - prior.createdTimestamp > FOLD_WINDOW_MS) break;
+      if (prior.author.bot) break;
+      if (prior.author.id !== message.author.id) continue;
+      if (!isChatMessage(prior)) continue;
+      if (prior.mentions.users.has(botId)) break;
+      if (!hasMaterial(prior)) continue;
+      found.push(prior);
+      if (found.length === FOLD_MAX_MESSAGES) break;
     }
+    return found.toReversed();
   } catch (error) {
     console.log(
       JSON.stringify({
-        event: "find_last_user_message_error",
+        event: "find_preceding_request_error",
         messageId: message.id,
         error: String(error),
       }),
     );
+    return [];
   }
-  return null;
+}
+
+/** The message a reply points at, when the same author wrote it and it says something. */
+async function repliedOwnMessage(message: Message): Promise<Message | null> {
+  if (!isReplyReference(message)) return null;
+  const referenceId = message.reference?.messageId;
+  if (!referenceId) return null;
+  const referenced = await message.channel?.messages.fetch(referenceId);
+  if (!referenced || referenced.author.bot || referenced.author.id !== message.author.id) {
+    return null;
+  }
+  return hasMaterial(referenced) ? referenced : null;
 }
 
 /**
