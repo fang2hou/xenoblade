@@ -13,6 +13,12 @@ export interface DiscordAttachment {
   url: string;
   contentType: string | null;
   size: number;
+  /** File name as uploaded. */
+  name?: string;
+  /** Audio duration in seconds, as Discord reports it for voice messages. */
+  durationSecs?: number;
+  /** True for a Discord voice message (`IS_VOICE_MESSAGE`). */
+  voice?: boolean;
 }
 
 export interface DiscordMessageEnvelope {
@@ -69,6 +75,12 @@ export interface HistoryMessage {
    * prompt of its own.
    */
   retryRequest?: boolean;
+  /**
+   * Audio attachments (voice messages included) of the message. The Worker
+   * transcribes them into the message's text (ADR-019); the Runtime adds no
+   * marker of its own for them.
+   */
+  audioAttachments?: DiscordAttachment[];
 }
 
 // ── Generation ────────────────────────────────────────────────────────────

@@ -73,9 +73,12 @@ describe("fetchHistory", () => {
             [
               "a1",
               {
+                id: "a1",
                 url: "https://cdn/x/voice-message.ogg",
                 name: "voice-message.ogg",
                 contentType: "audio/ogg",
+                size: 1000,
+                duration: 8.2,
               },
             ],
           ]),
@@ -86,15 +89,48 @@ describe("fetchHistory", () => {
           createdTimestamp: 1,
           attachments: new Map([
             ["a2", { url: "https://cdn/x/a.png", name: "a.png", contentType: "image/png" }],
-            ["a3", { url: "https://cdn/x/song.mp3", name: "song.mp3", contentType: "audio/mpeg" }],
+            [
+              "a3",
+              {
+                id: "a3",
+                url: "https://cdn/x/song.mp3",
+                name: "song.mp3",
+                contentType: "audio/mpeg",
+                size: 5,
+                duration: null,
+              },
+            ],
             ["a4", { url: "https://cdn/x/r.pdf", name: "r.pdf", contentType: "application/pdf" }],
           ]),
         },
       ]).channel,
     );
     expect(history.map((m) => [m.id, m.text])).toEqual([
-      ["files", "see these\n[Image: https://cdn/x/a.png]\n[Audio: song.mp3]\n[Attachment: r.pdf]"],
-      ["voice", "[Voice message]"],
+      ["files", "see these\n[Image: https://cdn/x/a.png]\n[Attachment: r.pdf]"],
+      ["voice", ""],
+    ]);
+    // Audio is not marked in the text: the Worker transcribes it (ADR-019).
+    expect(history.map((m) => m.audioAttachments)).toEqual([
+      [
+        {
+          id: "a3",
+          url: "https://cdn/x/song.mp3",
+          contentType: "audio/mpeg",
+          size: 5,
+          name: "song.mp3",
+        },
+      ],
+      [
+        {
+          id: "a1",
+          url: "https://cdn/x/voice-message.ogg",
+          contentType: "audio/ogg",
+          size: 1000,
+          name: "voice-message.ogg",
+          durationSecs: 8.2,
+          voice: true,
+        },
+      ],
     ]);
   });
 

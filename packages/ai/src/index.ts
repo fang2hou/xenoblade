@@ -22,7 +22,7 @@ export interface ModelConfig {
   vision?: boolean;
 }
 
-export type ModelRole = "generation" | "summarization" | "vision";
+export type ModelRole = "generation" | "summarization" | "vision" | "transcription";
 
 /** Charm Hyper OpenAI-compatible Chat Completions endpoint for DeepSeek models. */
 export const HYPER_BASE_URL = "https://hyper.charm.land/v1";
@@ -48,6 +48,9 @@ const OPENROUTER_DEFAULT_CHAINS: Record<ModelRole, ModelConfig[]> = {
     { id: "deepseek/deepseek-v4-flash-0731", providers: ["DeepSeek", "NovitaAI", "SiliconFlow"] },
   ],
   vision: [{ id: "xiaomi/mimo-v2.5", providers: ["Xiaomi", "NovitaAI"] }],
+  // Speech-to-text models of OpenRouter's /audio/transcriptions endpoint
+  // (ADR-019). Priced per audio second: $0.000075 and ~$0.000008.
+  transcription: [{ id: "openai/gpt-transcribe" }, { id: "openai/whisper-large-v3" }],
 };
 
 export const GENERATION_LIMITS = {
@@ -119,6 +122,8 @@ export function resolveMaxOutputTokens(
 export interface AiEnv {
   HYPER_API_KEY?: string;
   OPENROUTER_API_KEY?: string;
+  /** Comma-separated OpenRouter speech-to-text model ids replacing the default transcription chain. */
+  TRANSCRIPTION_MODELS?: string;
 }
 
 function hasKey(value: string | undefined): boolean {
@@ -160,7 +165,17 @@ function defaultChainsForEnv(env: AiEnv): Record<ModelRole, ModelConfig[]> {
     vision: hasOpenRouter
       ? OPENROUTER_DEFAULT_CHAINS.vision
       : [{ id: HYPER_PRIMARY_MODEL, provider: "hyper", vision: true }],
+    transcription: OPENROUTER_DEFAULT_CHAINS.transcription,
   };
+}
+
+/** The transcription chain an operator configured, when `TRANSCRIPTION_MODELS` names any model. */
+function configuredTranscriptionChain(env: AiEnv): ModelConfig[] | undefined {
+  const ids = (env.TRANSCRIPTION_MODELS ?? "")
+    .split(",")
+    .map((id) => id.trim())
+    .filter((id) => id !== "");
+  return ids.length === 0 ? undefined : ids.map((id) => ({ id }));
 }
 
 let chainOverride: Partial<Record<ModelRole, ModelConfig[]>> | undefined;
@@ -174,7 +189,12 @@ export function setModelChainsForTest(
 
 /** Get the model chain for a role (from env or defaults). */
 export function getModelChain(env: AiEnv, role: ModelRole): ModelConfig[] {
-  return chainOverride?.[role] ?? defaultChainsForEnv(env)[role] ?? [];
+  return (
+    chainOverride?.[role] ??
+    (role === "transcription" ? configuredTranscriptionChain(env) : undefined) ??
+    defaultChainsForEnv(env)[role] ??
+    []
+  );
 }
 
 const PROVIDER_PREFIXES: readonly ModelProvider[] = ["hyper", "openrouter"];
@@ -319,3 +339,4 @@ export function composeSystemPrompt(parts: {
 
 export * from "./chain";
 export * from "./usage";
+export * from "./transcribe";

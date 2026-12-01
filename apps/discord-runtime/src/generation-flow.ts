@@ -55,7 +55,8 @@ import {
   type ThreadRef,
   type ThreadSessions,
 } from "./thread-manager";
-import { fetchHistory } from "./history";
+import { fetchHistory, isVoiceMessage, toWireAttachment } from "./history";
+import { fetchLinkedAudio } from "./linked-audio";
 import { applyAuthorLabels, resolveAuthorLabels } from "./labels";
 import { renderReply } from "./citations";
 import type { RetryRequests } from "./retry-requests";
@@ -329,7 +330,7 @@ function messageTurn(message: Message, decision: TriggerDecision): Turn {
       content: message.content,
       fallback: false,
       reference: buildReference(message),
-      attachments: mapAttachments(message.attachments),
+      attachments: mapAttachments(message),
     };
   }
   return {
@@ -344,7 +345,7 @@ function messageTurn(message: Message, decision: TriggerDecision): Turn {
       .join("\n"),
     fallback: true,
     reference: buildReference(message),
-    attachments: [...folded, message].flatMap((entry) => mapAttachments(entry.attachments)),
+    attachments: [...folded, message].flatMap((entry) => mapAttachments(entry)),
   };
 }
 
@@ -450,6 +451,7 @@ async function runGeneration(
     message.author.id,
     runtime.env,
   );
+  const linkedAudio = await fetchLinkedAudio(message, client);
   const request: GenerationRequest = {
     messageId: turn.messageId,
     messageCreatedAt: message.createdTimestamp,
@@ -469,7 +471,7 @@ async function runGeneration(
     history,
     ...(anchorHistory === undefined ? {} : { anchorHistory }),
     reference: turn.reference,
-    attachments: turn.attachments,
+    attachments: [...turn.attachments, ...linkedAudio],
   };
   logRequest(request);
 
@@ -1245,12 +1247,8 @@ function buildReference(message: Message): GenerationRequest["reference"] {
   };
 }
 
-/** Map discord.js attachments to the wire `DiscordAttachment` shape. */
-function mapAttachments(attachments: Message["attachments"]): DiscordAttachment[] {
-  return [...attachments.values()].map((attachment) => ({
-    id: attachment.id,
-    url: attachment.url,
-    contentType: attachment.contentType,
-    size: attachment.size,
-  }));
+/** Map a message's attachments to the wire `DiscordAttachment` shape. */
+function mapAttachments(message: Message): DiscordAttachment[] {
+  const voice = isVoiceMessage(message);
+  return [...message.attachments.values()].map((attachment) => toWireAttachment(attachment, voice));
 }
