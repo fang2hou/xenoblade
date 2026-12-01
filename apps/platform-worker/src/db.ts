@@ -549,6 +549,21 @@ export async function clearUserContext(db: D1Database, req: ContextClearRequest)
       )
       .bind(...scopePredicate.binds, threshold)
       .run();
+    await dropSummariesWhere(
+      db,
+      req.scope === "all"
+        ? { where: "user_id = ?1", binds: [req.userId] }
+        : req.scope === "channel"
+          ? {
+              where: "scope_id = ?1 AND (container_id = ?2 OR container_id LIKE ?2 || ':%')",
+              binds: [req.scopeId, req.containerId],
+            }
+          : {
+              where:
+                "scope_id = ?1 AND user_id = ?3 AND (container_id = ?2 OR container_id LIKE ?2 || ':%')",
+              binds: [req.scopeId, req.containerId, req.userId],
+            },
+    );
     return res.meta.changes;
   } catch (error) {
     console.log(JSON.stringify({ event: "context_clear_error", error: String(error) }));
@@ -557,6 +572,29 @@ export async function clearUserContext(db: D1Database, req: ContextClearRequest)
 }
 
 // ── Undoable context truncation (ADR-014) ─────────────────────────────────
+
+/**
+ * Delete conversation summaries (ADR-017) matching a predicate. A summary
+ * folds in messages a truncation may have just hidden, so it goes with the
+ * truncation and is rebuilt from what remains.
+ */
+async function dropSummariesWhere(
+  db: D1Database,
+  predicate: { where: string; binds: unknown[] },
+): Promise<void> {
+  await db
+    .prepare(`DELETE FROM conversation_summaries WHERE ${predicate.where}`)
+    .bind(...predicate.binds)
+    .run();
+}
+
+/** Drop a user's summaries of a container and of the threads started in it. */
+export async function dropConversationSummaries(db: D1Database, key: ContextKey): Promise<void> {
+  await dropSummariesWhere(db, {
+    where: "scope_id = ?1 AND user_id = ?3 AND (container_id = ?2 OR container_id LIKE ?2 || ':%')",
+    binds: [key.scopeId, key.containerId, key.userId],
+  });
+}
 
 /** Context key shared by truncate and restore. */
 export interface ContextKey {
@@ -606,6 +644,7 @@ export async function truncateUserContext(
     )
     .bind(key.scopeId, key.containerId, key.userId, now)
     .run();
+  await dropConversationSummaries(db, key);
   return { truncatedAt: now, remainingUndos: await countTruncations(db, key) };
 }
 
@@ -669,6 +708,7 @@ export async function restoreUserContext(
 
   await db.prepare(`DELETE FROM context_truncations WHERE id = ?1`).bind(latest.id).run();
 
+  await dropConversationSummaries(db, key);
   const after = await readResetAt(db, key);
   return {
     restored: after < before,

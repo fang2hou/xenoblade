@@ -45,6 +45,7 @@ import {
 } from "./db";
 import { assembleContext, buildContext, resolveCutoff, type ContextDecision } from "./context";
 import { formatRecallBlock, recallForTurn } from "./recall";
+import { foldConversationSummary, formatSummaryBlock, getValidSummary } from "./summaries";
 import { contextAssemblyEnabled } from "./context-policy";
 import { extractGuildMemoryProposals } from "./memory";
 import { extractSources } from "./sources";
@@ -125,6 +126,38 @@ async function safeRecordBotTurn(
         error: error instanceof Error ? error.name : typeof error,
       }),
     );
+  }
+}
+
+/** Whether the turn runs in a guild channel that is public right now — the only place summaries are built from or shown in. */
+function isPublicTurn(req: GenerationRequest): boolean {
+  return req.scopeId !== DM_SCOPE && req.publicChannelIds?.includes(req.channelId) === true;
+}
+
+/** The user's summary of this conversation as a reference block; empty when there is none to read. */
+async function summaryBlockFor(
+  env: Env,
+  req: GenerationRequest,
+  cutoff: number,
+  now: number,
+): Promise<string> {
+  try {
+    const summary = await getValidSummary(
+      env.DB,
+      { scopeId: req.scopeId, containerId: req.containerId, userId: req.userId },
+      cutoff,
+      now,
+    );
+    return summary === null ? "" : formatSummaryBlock(summary.summary);
+  } catch (error) {
+    console.log(
+      JSON.stringify({
+        event: "conversation_summary_read_error",
+        messageId: req.messageId,
+        error: error instanceof Error ? error.name : typeof error,
+      }),
+    );
+    return "";
   }
 }
 
@@ -445,6 +478,10 @@ async function runGenerationPipeline(
     : buildContext(req, cutoff);
   const recallBlock =
     assembly && !adminSession ? await recallBlockFor(env, req, contextDecision, cutoff, now) : "";
+  const summaryBlock =
+    assembly && !adminSession && isPublicTurn(req)
+      ? await summaryBlockFor(env, req, cutoff, now)
+      : "";
 
   let persona: string | undefined;
   try {
@@ -474,6 +511,7 @@ async function runGenerationPipeline(
   // any Runtime-proxied live Discord read results on admin continuation hops.
   const sourcesBlock =
     formatSourcesBlock(await getRecentSources(env.DB, { containerId: req.containerId, now })) +
+    summaryBlock +
     recallBlock +
     (adminSession ? formatAdminReadResultsBlock(req.adminReadResults ?? []) : "");
 
@@ -924,6 +962,11 @@ async function runGenerationPipeline(
 
   if (askPrompt === undefined && !adminSession) {
     await safeRecordBotTurn(env, req, runtime.channelAllowed, finalReply);
+    if (assembly && runtime.channelAllowed && isPublicTurn(req)) {
+      const fold = foldConversationSummary(env, req, contextDecision, cutoff, Date.now());
+      if (ctx?.waitUntil === undefined) await fold;
+      else ctx.waitUntil(fold);
+    }
   }
 
   console.log(

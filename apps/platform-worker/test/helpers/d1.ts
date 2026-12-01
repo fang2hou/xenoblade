@@ -49,6 +49,7 @@ function readMigrations(): string {
     "0010_thread_sessions.sql",
     "0011_admin_action_plans.sql",
     "0012_bot_turns.sql",
+    "0013_conversation_summaries.sql",
   ];
   return names.map((name) => readFileSync(new URL(name, dir), "utf8")).join("\n");
 }
