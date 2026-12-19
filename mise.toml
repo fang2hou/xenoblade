@@ -1,11 +1,11 @@
 [tools]
-node = "24"
-pnpm = "12.23.0"
-prek = "0.5.11"
+node = "26"
+pnpm = "12.30.1"
+prek = "0.6.1"
 cocogitto = "7.0.0"
 gitleaks = "8.30.1"
 actionlint = "1.7.12"
-shellcheck = "0.11.0"
+shellcheck = "0.12.0"
 
 [tasks.lint]
 run = "pnpm lint"

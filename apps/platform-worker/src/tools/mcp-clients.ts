@@ -187,6 +187,9 @@ async function openClient(
         },
       },
       initializationOptions: { signal },
+      // The SDK defaults to probing server/discover (MCP 2026-07-28) before falling back to
+      // initialize; that probe would spend part of the connect deadline on every handshake.
+      protocolVersionDiscovery: false,
     });
   } catch (error) {
     // Once the deadline aborts the handshake, the SDK tears its transport down

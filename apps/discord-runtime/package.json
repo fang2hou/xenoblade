@@ -11,11 +11,11 @@
   },
   "dependencies": {
     "@xenoblade/contracts": "workspace:*",
-    "discord.js": "^14.16.3"
+    "discord.js": "^14.28.1"
   },
   "devDependencies": {
-    "@types/node": "^24.13.3",
-    "rolldown": "^1.2.4",
-    "tsx": "^4.20.5"
+    "@types/node": "^26.6.12",
+    "rolldown": "^1.5.1",
+    "tsx": "^4.23.16"
   }
 }
