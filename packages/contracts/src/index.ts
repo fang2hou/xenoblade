@@ -19,6 +19,13 @@ export interface DiscordAttachment {
   durationSecs?: number;
   /** True for a Discord voice message (`IS_VOICE_MESSAGE`). */
   voice?: boolean;
+  /**
+   * The file's bytes, base64-encoded, as the Runtime downloaded them while
+   * the attachment URL was fresh. Set only on image attachments of the
+   * current turn, within the Runtime's size caps; the Worker hands these
+   * bytes to the model instead of a URL anyone has to fetch again.
+   */
+  data?: string;
 }
 
 export interface DiscordMessageEnvelope {

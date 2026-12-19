@@ -485,7 +485,7 @@ describe("admin generation isolation, read-proxy continuation & budget accountin
     expect(Object.keys(nonAdminTools)).not.toContain("admin_plan_rest");
   });
 
-  it("passes elevated maxOutputTokens and 120s total timeout (no short per-step cap) for admin sessions only", async () => {
+  it("passes elevated maxOutputTokens and a longer step stall bound for admin sessions only", async () => {
     const db = createTestD1();
     const env = makeEnv(db);
     vi.mocked(generateText).mockResolvedValue({
@@ -499,11 +499,11 @@ describe("admin generation isolation, read-proxy continuation & budget accountin
     const adminCall = vi.mocked(generateText).mock.calls[0]?.[0];
     expect(adminCall?.maxOutputTokens).toBe(ADMIN_GENERATION_LIMITS.maxOutputTokens);
     expect(ADMIN_GENERATION_LIMITS.maxOutputTokens).toBe(327_680);
-    expect(typeof adminCall?.timeout).toBe("number");
-    const adminTimeout = adminCall?.timeout as number;
-    expect(adminTimeout).toBeLessThanOrEqual(ADMIN_GENERATION_LIMITS.timeout.totalMs);
-    expect(adminTimeout).toBeGreaterThan(GENERATION_LIMITS.timeout.totalMs);
-    expect(adminTimeout).toBeGreaterThanOrEqual(115_000);
+    // A stall bound per step only: no total that would cut a run making progress.
+    expect(adminCall?.timeout).toEqual({ stepMs: ADMIN_GENERATION_LIMITS.timeout.stepMs });
+    expect(ADMIN_GENERATION_LIMITS.timeout.stepMs).toBeGreaterThan(
+      GENERATION_LIMITS.timeout.stepMs,
+    );
 
     await generate(
       env,
@@ -515,8 +515,7 @@ describe("admin generation isolation, read-proxy continuation & budget accountin
     );
     const normalCall = vi.mocked(generateText).mock.calls[1]?.[0];
     expect(normalCall?.maxOutputTokens).toBe(GENERATION_LIMITS.maxOutputTokens);
-    expect(typeof normalCall?.timeout).toBe("number");
-    expect(normalCall?.timeout as number).toBeLessThanOrEqual(GENERATION_LIMITS.timeout.totalMs);
+    expect(normalCall?.timeout).toEqual({ stepMs: GENERATION_LIMITS.timeout.stepMs });
   });
 
   it("keeps the full admin maxOutputTokens on the DeepSeek V4.1 Flash Fast fallback, whose ceiling matches the primary", async () => {
@@ -575,8 +574,8 @@ describe("admin generation isolation, read-proxy continuation & budget accountin
       });
 
       vi.mocked(generateText).mockImplementationOnce(async ({ timeout }) => {
-        expect(typeof timeout).toBe("number");
-        expect(timeout as number).toBeGreaterThanOrEqual(115_000);
+        expect(timeout).toEqual({ stepMs: ADMIN_GENERATION_LIMITS.timeout.stepMs });
+        expect(ADMIN_GENERATION_LIMITS.timeout.stepMs).toBeGreaterThan(65_000);
         await new Promise((resolve) => setTimeout(resolve, 65_000));
         return {
           text: "Phase 1 & 2 planned — please review and approve.",

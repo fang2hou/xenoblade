@@ -63,6 +63,7 @@ import type { RetryRequests } from "./retry-requests";
 import { sendTyping } from "./output";
 import { StagedStatus } from "./staged-status";
 import { generate } from "./ai-client";
+import { inlineImageAttachments } from "./image-inline";
 import { handleDmMessage } from "./dm-commands";
 import { isPublicChannel, publicChannelIds, type HistoryIngestBuffer } from "./history-ingest";
 import { resolveUiLanguageBounded } from "./language";
@@ -451,7 +452,10 @@ async function runGeneration(
     message.author.id,
     runtime.env,
   );
-  const linkedAudio = await fetchLinkedAudio(message, client);
+  const [linkedAudio, attachments] = await Promise.all([
+    fetchLinkedAudio(message, client),
+    inlineImageAttachments(turn.attachments),
+  ]);
   const request: GenerationRequest = {
     messageId: turn.messageId,
     messageCreatedAt: message.createdTimestamp,
@@ -471,7 +475,7 @@ async function runGeneration(
     history,
     ...(anchorHistory === undefined ? {} : { anchorHistory }),
     reference: turn.reference,
-    attachments: [...turn.attachments, ...linkedAudio],
+    attachments: [...attachments, ...linkedAudio],
   };
   logRequest(request);
 

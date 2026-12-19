@@ -205,6 +205,28 @@ describe("buildGenerationMessages", () => {
       },
     ]);
   });
+
+  it("sends the bytes the Runtime downloaded instead of the attachment URL", () => {
+    const withData = request({
+      content: "这个图什么意思",
+      attachments: [
+        {
+          id: "a1",
+          url: "https://cdn.example/a.png",
+          contentType: "image/png",
+          size: 3,
+          data: "AAEC",
+        },
+      ],
+    });
+
+    const [message] = buildGenerationMessages(withData, { mode: "none", messages: [] }, "");
+    expect(message?.content).toContainEqual({
+      type: "image",
+      image: "AAEC",
+      mediaType: "image/png",
+    });
+  });
 });
 
 describe("buildTextOnlyGenerationMessages", () => {

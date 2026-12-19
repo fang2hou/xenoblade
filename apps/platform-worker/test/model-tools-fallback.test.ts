@@ -5,6 +5,7 @@ import { createModel, setModelChainsForTest } from "@xenoblade/ai";
 import type * as AiPackage from "@xenoblade/ai";
 
 import { createReadUrlTool } from "../src/tools/read-url";
+import { createSearchTools } from "../src/tools/search";
 import { createVisionTool } from "../src/tools/vision";
 import { TEST_SESSION_ID } from "./helpers/session";
 
@@ -101,6 +102,33 @@ describe("vision_describe", () => {
     );
   });
 
+  it("looks at the bytes the Runtime downloaded for a URL of this turn's attachment", async () => {
+    vi.mocked(generateText).mockResolvedValueOnce(reply("A meme."));
+    const attachment = {
+      id: "1450000000000000001",
+      url: "https://cdn.discordapp.com/attachments/1/1450000000000000001/a.png?ex=1&hm=2",
+      contentType: "image/png",
+      size: 3,
+      data: "AAEC",
+    };
+    // A model repeating the URL with a mangled signature still gets the bytes.
+    const mangled =
+      "https://cdn.discordapp.com/attachments/1/1450000000000000001/a.png?ex=1&amp;hm=";
+    const result = await createVisionTool(env, TEST_SESSION_ID, [
+      attachment,
+    ]).vision_describe?.execute?.({ url: mangled }, options);
+    expect(result).toEqual({ description: "A meme." });
+    const content = vi.mocked(generateText).mock.calls[0]?.[0].messages?.[0]?.content;
+    expect(content).toContainEqual({ type: "image", image: "AAEC", mediaType: "image/png" });
+  });
+
+  it("passes any other URL through for download", async () => {
+    vi.mocked(generateText).mockResolvedValueOnce(reply("A dog."));
+    await createVisionTool(env, TEST_SESSION_ID, []).vision_describe?.execute?.(input, options);
+    const content = vi.mocked(generateText).mock.calls[0]?.[0].messages?.[0]?.content;
+    expect(content).toContainEqual({ type: "image", image: input.url });
+  });
+
   it("reports an error object when every vision model fails", async () => {
     vi.mocked(generateText).mockRejectedValue(new Error("all down"));
     const result = await createVisionTool(env, TEST_SESSION_ID).vision_describe?.execute?.(
@@ -109,5 +137,24 @@ describe("vision_describe", () => {
     );
     expect(result).toMatchObject({ description: null });
     expect(calledModels()).toHaveLength(2);
+  });
+});
+
+describe("web lookup budget", () => {
+  it("stops calling Brave once the turn's lookups are spent", async () => {
+    const fetchMock = vi.fn(async () => Response.json({ web: { results: [] } }));
+    vi.stubGlobal("fetch", fetchMock);
+    const budget = { remaining: 2 };
+    const tools = createSearchTools(env, budget);
+    for (let i = 0; i < 2; i += 1) {
+      await tools.web_search?.execute?.({ query: "q" }, options);
+    }
+    const spent = await tools.web_answer?.execute?.({ query: "q" }, options);
+    expect(spent).toMatchObject({
+      answer: null,
+      error: expect.stringContaining("search_budget_spent"),
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(budget.remaining).toBe(0);
   });
 });

@@ -1,4 +1,4 @@
-import { APICallError, RetryError } from "ai";
+import { APICallError, DownloadError, RetryError } from "ai";
 
 import type { ModelConfig } from "./index";
 
@@ -93,7 +93,7 @@ export async function runChain<T>(
 export interface FailureDescription {
   /** The error's name, e.g. `AI_APICallError` or `TimeoutError`. */
   error: string;
-  /** HTTP status of the provider response, when there was one. */
+  /** HTTP status of the provider response or of a failed download, when there was one. */
   statusCode?: number;
   /** The name of the last underlying error when the SDK gave up after retries. */
   cause?: string;
@@ -106,7 +106,10 @@ export interface FailureDescription {
  */
 export function describeFailure(error: unknown): FailureDescription {
   const inner = RetryError.isInstance(error) ? error.lastError : error;
-  const statusCode = APICallError.isInstance(inner) ? inner.statusCode : undefined;
+  const statusCode =
+    APICallError.isInstance(inner) || DownloadError.isInstance(inner)
+      ? inner.statusCode
+      : undefined;
   return {
     error: errorName(error),
     ...(statusCode === undefined ? {} : { statusCode }),

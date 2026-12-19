@@ -16,6 +16,7 @@ import {
   runChain,
   type SessionId,
 } from "@xenoblade/ai";
+import type { DiscordAttachment } from "@xenoblade/contracts";
 import { z } from "zod";
 
 import { defineTool } from "./define";
@@ -30,7 +31,38 @@ const VISION_MAX_OUTPUT_TOKENS = 20_480;
 /** Total budget for one image across the vision chain. */
 const VISION_DEADLINE_MS = 30_000;
 
-export function createVisionTool(env: Env, sessionId: SessionId): ToolSet {
+/**
+ * The bytes the Runtime downloaded for an attachment of this turn that `url`
+ * points at. Discord CDN URLs carry the attachment id as a path segment, and
+ * their signed query may be stale or mangled by the time a model repeats it,
+ * so the id alone decides.
+ */
+function inlinedImage(
+  url: string,
+  attachments: readonly DiscordAttachment[],
+): { data: string; mediaType?: string } | undefined {
+  let path: string;
+  try {
+    path = new URL(url).pathname;
+  } catch {
+    return undefined;
+  }
+  const segments = path.split("/");
+  const match = attachments.find(
+    (attachment) => attachment.data !== undefined && segments.includes(attachment.id),
+  );
+  if (match?.data === undefined) return undefined;
+  return {
+    data: match.data,
+    ...(match.contentType === null ? {} : { mediaType: match.contentType }),
+  };
+}
+
+export function createVisionTool(
+  env: Env,
+  sessionId: SessionId,
+  attachments: readonly DiscordAttachment[] = [],
+): ToolSet {
   return {
     vision_describe: defineTool({
       name: "vision_describe",
@@ -52,6 +84,14 @@ export function createVisionTool(env: Env, sessionId: SessionId): ToolSet {
       }),
       execute: async ({ url, question }): Promise<VisionOutput> => {
         const started = Date.now();
+        const inlined = inlinedImage(url, attachments);
+        const image =
+          inlined === undefined
+            ? { image: url }
+            : {
+                image: inlined.data,
+                ...(inlined.mediaType === undefined ? {} : { mediaType: inlined.mediaType }),
+              };
         try {
           const { value: result } = await runChain({
             chain: getModelChain(env, "vision"),
@@ -64,6 +104,7 @@ export function createVisionTool(env: Env, sessionId: SessionId): ToolSet {
                 JSON.stringify({
                   event: "vision_attempt_failed",
                   model: attempt.config.id,
+                  inlined: inlined !== undefined,
                   ...describeFailure(error),
                   durationMs,
                 }),
@@ -82,7 +123,7 @@ export function createVisionTool(env: Env, sessionId: SessionId): ToolSet {
                           question ??
                           "Describe this image in detail. Note any text, objects, people, scenes, charts, or code visible.",
                       },
-                      { type: "image", image: url },
+                      { type: "image", ...image },
                     ],
                   },
                 ],

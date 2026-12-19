@@ -24,10 +24,8 @@ export type ModelRole = "generation" | "summarization" | "vision" | "transcripti
 export const COMMANDCODE_BASE_URL = "https://api.commandcode.ai/provider/v1";
 
 const PRIMARY_MODEL = "deepseek/deepseek-v4.1-flash";
-/** The same model on Command Code's faster serving lane: the fallback of the generation and summarization roles. */
+/** The same model on Command Code's faster serving lane: the fallback of every chat and vision role. */
 const FAST_MODEL = "deepseek/deepseek-v4.1-flash-fast";
-/** Command Code's dedicated DeepSeek vision model: the fallback of the vision role. */
-const VISION_FALLBACK_MODEL = "deepseek/deepseek-v4-flash-vision-exp";
 
 /**
  * Default model chains. Every chat and vision role runs on the Command Code
@@ -36,12 +34,9 @@ const VISION_FALLBACK_MODEL = "deepseek/deepseek-v4-flash-vision-exp";
  * cannot serve because its schema rejects audio parts.
  */
 const DEFAULT_CHAINS: Record<ModelRole, ModelConfig[]> = {
-  // Command Code passes image parts to the upstream without a per-model gate,
-  // and only V4.1 Flash is documented as seeing them: the fast lane reads an
-  // image as a text reference and looks at it through `vision_describe`.
   generation: [
     { id: PRIMARY_MODEL, temperature: 0.7, thinking: "low", vision: true },
-    { id: FAST_MODEL, temperature: 0.7, thinking: "low", vision: false },
+    { id: FAST_MODEL, temperature: 0.7, thinking: "low", vision: true },
   ],
   summarization: [
     { id: PRIMARY_MODEL, thinking: "low" },
@@ -49,7 +44,7 @@ const DEFAULT_CHAINS: Record<ModelRole, ModelConfig[]> = {
   ],
   vision: [
     { id: PRIMARY_MODEL, vision: true },
-    { id: VISION_FALLBACK_MODEL, vision: true },
+    { id: FAST_MODEL, vision: true },
   ],
   // OpenRouter `/audio/transcriptions` (ADR-019 amendment 2026-12-19). One
   // model: the transcription key is restricted to it, so there is no fallback.
@@ -57,38 +52,37 @@ const DEFAULT_CHAINS: Record<ModelRole, ModelConfig[]> = {
 };
 
 /**
- * Per-attempt budget of a chat generation: two attempts and the pause between
- * them fit in the Worker's 240s chain deadline.
+ * Chat generation budget. `stepMs` bounds one model step (the model call and
+ * the tools it calls) and only catches a stall: a run whose steps keep
+ * finishing goes on until the Worker's chain deadline closes it with a final
+ * answer.
  */
 export const GENERATION_LIMITS = {
   maxOutputTokens: 163_840,
-  timeout: { totalMs: 110_000 },
+  timeout: { stepMs: 90_000 },
 } as const;
 
 /**
  * Elevated generation budget for owner-only server administration sessions,
  * which combine DeepSeek reasoning with bulk planning tool calls. No short
  * per-step timeout is imposed because a single reasoning + batch-planning step
- * routinely takes 50–90s. Two attempts and the pause between them fit in the
- * Worker's 285s admin chain deadline.
+ * routinely takes 50–90s, so its stall bound is longer than a chat step's.
  */
 export const ADMIN_GENERATION_LIMITS = {
   maxOutputTokens: 327_680,
-  timeout: { totalMs: 140_000 },
+  timeout: { stepMs: 150_000 },
 } as const;
 
 /**
  * Per-model output token ceilings of the chain models. Command Code's
  * `/models` publishes no output limit: V4.1 Flash carries DeepSeek's published
  * 384K, and so does the fast lane, which Command Code states serves the
- * full-weight model; the V4 Flash vision model carries V4 Flash's 384K. Used
- * to clamp requested `maxOutputTokens` so no request above a model's ceiling
- * ever receives a 400.
+ * full-weight model. Used to clamp requested `maxOutputTokens` so no request
+ * above a model's ceiling ever receives a 400.
  */
 export const MODEL_MAX_OUTPUT_TOKENS: Readonly<Record<string, number>> = {
   "deepseek/deepseek-v4.1-flash": 384_000,
   "deepseek/deepseek-v4.1-flash-fast": 384_000,
-  "deepseek/deepseek-v4-flash-vision-exp": 384_000,
 };
 
 /** Known hard output token ceiling for a model, or undefined when unknown. */

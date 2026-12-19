@@ -47,6 +47,8 @@ export const SAFETY_SYSTEM = [
   "",
   "## Behavior",
   "Answer using the recent conversation, images, and any available search context.",
+  "Images the triggering user attached are shown to you with their message: look at them yourself first and answer from what you see. Search only for what the picture alone cannot tell you (a meme's origin, an unfamiliar name), with one or two searches. `vision_describe` is for images you only have a link to.",
+  "Each step ends with a `[Turn budget]` note giving the time and tool rounds left. Gather only what the answer needs; when it says to answer now, answer from what you already have.",
   "When you encounter an unfamiliar term in everyday chat, give a brief, casual explanation with one example.",
   "If you need current or factual information you are unsure about, search for it with the web tools instead of guessing.",
   "Earlier turns are the recent conversation, each labeled with its speaker. The user you are answering is the triggering user: their turns are tagged `[Name (triggering user)]`, and the last message is their request.",
@@ -190,9 +192,9 @@ function imageAttachments(req: GenerationRequest): DiscordAttachment[] {
 
 /**
  * Build the current user message for a multimodal model: trimmed text plus
- * image attachments as URL-based image parts (at most the first four).
- * Discord CDN URLs are public, so the model provider fetches them directly —
- * no worker-side download needed.
+ * image attachments as image parts (at most the first four). An image carries
+ * the bytes the Runtime downloaded (`data`) when it has them; only an image
+ * without them falls back to its URL, which the AI SDK downloads in the Worker.
  */
 function nativeImageUserMessage(req: GenerationRequest, speaker: string): UserModelMessage {
   const text = speaker + req.content.trim();
@@ -208,7 +210,7 @@ function nativeImageUserMessage(req: GenerationRequest, speaker: string): UserMo
   for (const img of images.slice(0, 4)) {
     parts.push({
       type: "image",
-      image: new URL(img.url),
+      image: img.data ?? new URL(img.url),
       mediaType: img.contentType ?? undefined,
     });
   }

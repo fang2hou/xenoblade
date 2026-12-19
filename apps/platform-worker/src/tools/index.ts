@@ -8,7 +8,7 @@ import { createHistoryTools } from "./history-tools";
 import { createInteractionTools } from "./interaction-tools";
 import { createMemoryTools } from "./memory-tools";
 import { createReadUrlTool } from "./read-url";
-import { createSearchTools } from "./search";
+import { createSearchTools, type WebSearchBudget } from "./search";
 import { createSoulTools } from "./soul-tools";
 import type { TranscriptScope } from "../transcription";
 import { createTranscribeTool } from "./transcribe";
@@ -31,6 +31,7 @@ export function createFirstPartyTools(
   resetAt: number,
   sessionId: SessionId,
   transcription?: { scope: TranscriptScope; meter: UsageMeter },
+  webSearchBudget?: WebSearchBudget,
 ): ToolSet {
   const adminConfig = isAdminSession(env, req) ? getAdminConfig(env) : null;
   const protectedChannelIds = [
@@ -41,9 +42,9 @@ export function createFirstPartyTools(
     ]),
   ];
   return {
-    ...createSearchTools(env),
+    ...createSearchTools(env, webSearchBudget),
     read_url: createReadUrlTool(env, sessionId),
-    ...createVisionTool(env, sessionId),
+    ...createVisionTool(env, sessionId, req.attachments ?? []),
     ...(transcription === undefined ? {} : createTranscribeTool({ env, req, ...transcription })),
     ...createMemoryTools({ db: env.DB, userId: req.userId, scopeId: req.scopeId }),
     ...createSoulTools(env, req.scopeId),
