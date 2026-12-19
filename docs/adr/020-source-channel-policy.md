@@ -23,7 +23,17 @@ Several channels of the served guild are visible to a subset of members only (ro
 
 - Cross-channel recall and search narrow for every channel but 管理测试 and 法外狂徒.
 - The policy is the owner's, not Discord's: where they differ (see the PR that introduced this record) the code follows the owner.
-- Durable memory (`user_memory`, `guild_memory`) is not channel-tagged and stays outside this policy: both are written only on an explicit request (guild writes by confirmation).
+- Durable memory follows the policy since the 2026-12-19 amendment below.
+
+## Amendment 2026-12-19: memory under the policy
+
+Durable memory (`user_memory`, `guild_memory`) now follows the same policy as message content:
+
+- **Writes are tagged.** Migration 0016 adds `source_scope` (guild id or `"dm"`) and `source_channel_id` (a thread's parent for a thread) to both tables. `memory_save`, `/persona` / `/preference` sets, and button-confirmed guild memory saves tag the channel they ran in (`MemoryWhere` on the wire); an update moves the tag to where the new value was written.
+- **Reads are filtered** with the policy's own `readableSourceChannelIds`: prompt injection of both memories, `memory_list`, and `/persona`, `/preference`, `/memory` listings (their replies are posted in the channel). A DM reads only what was written in that DM.
+- **Deletes reach only readable entries** where the outcome is shown (`memory_delete`, confirmed guild deletes), so a `not_found` never tells of an entry the channel may not read. `/memory clear` and `/persona` / `/preference clear` remove the user's matching entries everywhere: removing shows nothing.
+- **Legacy rows** (written before 0016) stay untagged and are readable from 管理测试 alone. They are not backfilled: no D1 table ties a memory row to the conversation that wrote it (`interactions` and `tool_invocations` hold no keys or arguments), so any backfill would be a timestamp guess.
+- A request without `where`, or with a malformed one, reads nothing and writes untagged entries — it fails closed.
 
 ## Review Triggers
 

@@ -16,6 +16,7 @@ import {
   type MemoryToolContext,
 } from "../src/tools/memory-tools";
 import { createFailingD1, createTestD1 } from "./helpers/d1";
+import { sourceIn } from "./helpers/memory";
 
 /** Execution options the way the SDK passes them; the memory tools read none. */
 const EXECUTION: ToolExecutionOptions<Record<string, unknown>> = {
@@ -36,12 +37,17 @@ function run<T>(name: ToolName, input: unknown, context: MemoryToolContext): Pro
 
 /** The triggering user in a guild, each call against a fresh database. */
 function guildContext(db = createTestD1()): MemoryToolContext {
-  return { db, userId: "u1", scopeId: "g1" };
+  return { db, userId: "u1", scopeId: "g1", where: { scopeId: "g1", channelId: "c1" } };
 }
 
 /** The triggering user in a DM, each call against a fresh database. */
 function dmContext(): MemoryToolContext {
-  return { db: createTestD1(), userId: "u1", scopeId: "dm" };
+  return {
+    db: createTestD1(),
+    userId: "u1",
+    scopeId: "dm",
+    where: { scopeId: "dm", channelId: "42" },
+  };
 }
 
 /** A test D1 that also records the SQL text of every statement it prepares. */
@@ -85,8 +91,8 @@ async function insertUserMemory(
 ): Promise<void> {
   await db
     .prepare(
-      `INSERT INTO user_memory (user_id, category, key, value, created_at, updated_at)
-       VALUES (?1, ?2, ?3, ?4, ?5, ?5)`,
+      `INSERT INTO user_memory (user_id, category, key, value, created_at, updated_at, source_scope, source_channel_id)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?5, 'g1', 'c1')`,
     )
     .bind(userId, category, key, value, updatedAt)
     .run();
@@ -108,6 +114,7 @@ async function seededContext(db = createTestD1()): Promise<MemoryToolContext> {
     key: "release day",
     value: "Fridays",
     now: 2,
+    source: sourceIn("g1"),
   });
   await setGuildMemory(db, {
     guildId: "g1",
@@ -115,6 +122,7 @@ async function seededContext(db = createTestD1()): Promise<MemoryToolContext> {
     key: "language",
     value: "Chinese",
     now: 1,
+    source: sourceIn("g1"),
   });
   return context;
 }
@@ -190,14 +198,26 @@ describe("memory_list", () => {
 
   it("never reads shared memory in a DM", async () => {
     const { db, queries } = recordingDb();
-    const dm: MemoryToolContext = { db, userId: "u1", scopeId: "dm" };
-    await setUserMemory(db, { userId: "u1", category: "fact", key: "pet", value: "cat" });
+    const dm: MemoryToolContext = {
+      db,
+      userId: "u1",
+      scopeId: "dm",
+      where: { scopeId: "dm", channelId: "42" },
+    };
+    await setUserMemory(db, {
+      userId: "u1",
+      category: "fact",
+      key: "pet",
+      value: "cat",
+      source: sourceIn("dm", "42"),
+    });
     await setGuildMemory(db, {
       guildId: "g1",
       category: "fact",
       key: "release day",
       value: "Fridays",
       now: 1,
+      source: sourceIn("g1"),
     });
     queries.length = 0;
 
@@ -354,7 +374,12 @@ describe("memory_save: scope user", () => {
   });
 
   it("reports a failed write as an error", async () => {
-    const failing: MemoryToolContext = { db: createFailingD1(), userId: "u1", scopeId: "g1" };
+    const failing: MemoryToolContext = {
+      db: createFailingD1(),
+      userId: "u1",
+      scopeId: "g1",
+      where: { scopeId: "g1", channelId: "c1" },
+    };
 
     expect(
       await run("memory_save", { scope: "user", key: "lang", value: "Rust" }, failing),
@@ -498,16 +523,35 @@ describe("memory_delete: scope user", () => {
   async function sharedKey(): Promise<MemoryToolContext> {
     const context = guildContext();
     for (const userId of ["u1", "u2"]) {
-      await setUserMemory(context.db, { userId, category: "fact", key: "lang", value: "Rust" });
-      await setUserMemory(context.db, { userId, category: "preference", key: "lang", value: "Go" });
+      await setUserMemory(context.db, {
+        userId,
+        category: "fact",
+        key: "lang",
+        value: "Rust",
+        source: sourceIn("g1"),
+      });
+      await setUserMemory(context.db, {
+        userId,
+        category: "preference",
+        key: "lang",
+        value: "Go",
+        source: sourceIn("g1"),
+      });
     }
     await setUserMemory(context.db, {
       userId: "u1",
       category: "persona",
       key: "lang",
       value: "concise",
+      source: sourceIn("g1"),
     });
-    await setUserMemory(context.db, { userId: "u1", category: "fact", key: "pet", value: "cat" });
+    await setUserMemory(context.db, {
+      userId: "u1",
+      category: "fact",
+      key: "pet",
+      value: "cat",
+      source: sourceIn("g1"),
+    });
     return context;
   }
 
@@ -585,7 +629,13 @@ describe("memory_delete: scope user", () => {
 
   it("deletes personal memory from a DM too", async () => {
     const dm = dmContext();
-    await setUserMemory(dm.db, { userId: "u1", category: "fact", key: "pet", value: "cat" });
+    await setUserMemory(dm.db, {
+      userId: "u1",
+      category: "fact",
+      key: "pet",
+      value: "cat",
+      source: sourceIn("dm", "42"),
+    });
 
     const output = await run<MemoryDeleteOutput>(
       "memory_delete",
@@ -598,7 +648,12 @@ describe("memory_delete: scope user", () => {
   });
 
   it("reports a failed delete as an error", async () => {
-    const failing: MemoryToolContext = { db: createFailingD1(), userId: "u1", scopeId: "g1" };
+    const failing: MemoryToolContext = {
+      db: createFailingD1(),
+      userId: "u1",
+      scopeId: "g1",
+      where: { scopeId: "g1", channelId: "c1" },
+    };
 
     expect(await run("memory_delete", { scope: "user", key: "lang" }, failing)).toEqual({
       status: "error",
@@ -714,7 +769,13 @@ describe("memory tools: arguments that break the schema", () => {
 
   it("memory_delete refuses a non-string key, an unknown scope, and an unknown category", async () => {
     const db = createTestD1();
-    await setUserMemory(db, { userId: "u1", category: "fact", key: "pet", value: "cat" });
+    await setUserMemory(db, {
+      userId: "u1",
+      category: "fact",
+      key: "pet",
+      value: "cat",
+      source: sourceIn("g1"),
+    });
     const context = guildContext(db);
     const before = await userMemoryOf(db, "u1");
     for (const args of [

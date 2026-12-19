@@ -5,6 +5,7 @@ import type {
   GuildMemoryCategory,
   GuildMemoryProposal,
   MemoryCategory,
+  MemoryWhere,
 } from "@xenoblade/contracts";
 
 import {
@@ -17,6 +18,7 @@ import {
   type MemorySaveOutcome,
 } from "../db";
 import { normalizeMemoryKey, normalizeMemoryValue } from "../memory";
+import { memoryReadFilter, memorySourceOf } from "../memory-scope";
 import { defineTool } from "./define";
 
 /** What one memory tool may act on: the generation's user and scope. */
@@ -26,6 +28,11 @@ export interface MemoryToolContext {
   userId: string;
   /** The generation's scope: a guild id, or `"dm"`, where shared memory does not exist. */
   scopeId: string;
+  /**
+   * The channel the generation answers in: saves are tagged with it, and
+   * lists and deletes reach only the entries it may read (ADR-020).
+   */
+  where: MemoryWhere;
 }
 
 /** One stored entry as `memory_list` reports it. */
@@ -81,7 +88,8 @@ const memoryCategory = z.enum(["fact", "preference"]);
  * in a DM.
  */
 export function createMemoryTools(context: MemoryToolContext): ToolSet {
-  const { db, userId, scopeId } = context;
+  const { db, userId, scopeId, where } = context;
+  const readable = memoryReadFilter(where);
 
   return {
     memory_list: defineTool({
@@ -104,7 +112,7 @@ export function createMemoryTools(context: MemoryToolContext): ToolSet {
         const memories: MemoryEntry[] = [];
         if (scope !== "guild") {
           memories.push(
-            ...(await getUserMemory(db, userId)).map((memory): MemoryEntry => ({
+            ...(await getUserMemory(db, userId, readable)).map((memory): MemoryEntry => ({
               scope: "user",
               category: memory.category,
               key: memory.key,
@@ -114,7 +122,7 @@ export function createMemoryTools(context: MemoryToolContext): ToolSet {
         }
         if (scope !== "user" && scopeId !== DM_SCOPE) {
           memories.push(
-            ...(await getGuildMemory(db, scopeId)).map((memory): MemoryEntry => ({
+            ...(await getGuildMemory(db, scopeId, readable)).map((memory): MemoryEntry => ({
               scope: "guild",
               category: memory.category,
               key: memory.key,
@@ -187,6 +195,7 @@ export function createMemoryTools(context: MemoryToolContext): ToolSet {
             category: saveCategory,
             key: normalizedKey,
             value: normalizedValue,
+            source: memorySourceOf(where),
           });
         } catch (error) {
           console.log(
@@ -253,11 +262,15 @@ export function createMemoryTools(context: MemoryToolContext): ToolSet {
         if (normalizedKey === null) return { status: "error", code: "empty_key" };
         let deletedCount: number;
         try {
-          deletedCount = await clearUserMemoryEntries(db, {
-            userId,
-            ...(category === undefined ? {} : { category }),
-            key: normalizedKey,
-          });
+          deletedCount = await clearUserMemoryEntries(
+            db,
+            {
+              userId,
+              ...(category === undefined ? {} : { category }),
+              key: normalizedKey,
+            },
+            readable,
+          );
         } catch (error) {
           console.log(
             JSON.stringify({

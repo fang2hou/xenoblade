@@ -1,5 +1,6 @@
 import {
   canReadSource,
+  type MemoryWhere,
   readableSourceChannelIds,
   sourcePolicyFor,
   type ReplyChannel,
@@ -54,7 +55,7 @@ export function canReplyRead(
   return canReadSource(sourcePolicyFor(reply), sourceChannelOf(source, lookup));
 }
 
-interface ScopeGuild {
+export interface ScopeGuild {
   id: string;
   channels: {
     cache: { get(id: string): ScopeChannel | undefined; values(): Iterable<ScopeChannel> };
@@ -76,4 +77,39 @@ export function sourceChannelIdsFor(
     sourceChannelOf(channel, lookup),
   );
   return readableSourceChannelIds(sourcePolicyFor(reply), reply, sources);
+}
+
+/** What an interaction or message tells about where it happened. */
+export interface WhereContext {
+  guildId: string | null;
+  guild: ScopeGuild | null;
+  channelId: string | null;
+  channel: ScopeChannel | null;
+}
+
+/**
+ * The channel a memory operation runs in, for the Worker's source policy
+ * (ADR-020): writes are tagged with it, reads see only what it may read.
+ * Undefined when Discord names no channel; the Worker then shows nothing.
+ */
+export function memoryWhereOf(context: WhereContext): MemoryWhere | undefined {
+  if (context.channelId == null) return undefined;
+  const parentChannelId =
+    context.channel != null && isThreadChannel(context.channel)
+      ? (context.channel.parentId ?? null)
+      : null;
+  if (context.guildId == null) {
+    return { scopeId: "dm", channelId: context.channelId, parentChannelId: null };
+  }
+  const sourceIds = sourceChannelIdsFor(context.guild, {
+    guildId: context.guildId,
+    channelId: context.channelId,
+    threadParentId: parentChannelId,
+  });
+  return {
+    scopeId: context.guildId,
+    channelId: context.channelId,
+    parentChannelId,
+    ...(sourceIds === undefined ? {} : { sourceChannelIds: sourceIds }),
+  };
 }

@@ -3,7 +3,12 @@ import { POLICY_CHANNELS, SOURCE_POLICY_GUILD_ID } from "@xenoblade/contracts";
 
 import { executeDiscordReads, type AdminDiscordClient } from "../src/admin-executor";
 import type { AdminRuntimeConfig } from "../src/env";
-import { canReplyRead, sourceChannelIdsFor, type ScopeChannel } from "../src/source-scope";
+import {
+  canReplyRead,
+  memoryWhereOf,
+  sourceChannelIdsFor,
+  type ScopeChannel,
+} from "../src/source-scope";
 
 const GUILD = SOURCE_POLICY_GUILD_ID;
 const { adminTest, outlaws, chat, verifiedChat, frontierNews } = POLICY_CHANNELS;
@@ -126,5 +131,35 @@ describe("admin reads under the source policy", () => {
       { id: "b", path: `/guilds/${GUILD}/messages/search` },
     ]);
     expect(results.every((r) => r.ok)).toBe(true);
+  });
+});
+
+describe("memoryWhereOf", () => {
+  it("names a thread's parent and the parent's readable channels", () => {
+    expect(
+      memoryWhereOf({
+        guildId: GUILD,
+        guild,
+        channelId: OUTLAWS_THREAD,
+        channel: CACHE.get(OUTLAWS_THREAD) ?? null,
+      }),
+    ).toEqual({
+      scopeId: GUILD,
+      channelId: OUTLAWS_THREAD,
+      parentChannelId: outlaws,
+      sourceChannelIds: sourceChannelIdsFor(guild, reply(OUTLAWS_THREAD, outlaws)),
+    });
+  });
+
+  it("scopes a DM command to that DM", () => {
+    expect(memoryWhereOf({ guildId: null, guild: null, channelId: "dm-1", channel: null })).toEqual(
+      { scopeId: "dm", channelId: "dm-1", parentChannelId: null },
+    );
+  });
+
+  it("is undefined when Discord names no channel", () => {
+    expect(
+      memoryWhereOf({ guildId: GUILD, guild, channelId: null, channel: null }),
+    ).toBeUndefined();
   });
 });

@@ -65,6 +65,7 @@ describe("handleMemory set", () => {
     category: "preference",
     key: "reply style",
     value: "简短",
+    where: { scopeId: "dm", channelId: "42" },
   } as const;
 
   it("sets a preference and returns the user's memory afterwards", async () => {

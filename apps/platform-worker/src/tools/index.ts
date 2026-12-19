@@ -47,7 +47,7 @@ export function createFirstPartyTools(
     read_url: createReadUrlTool(env, sessionId),
     ...createVisionTool(env, sessionId, req.attachments ?? []),
     ...(transcription === undefined ? {} : createTranscribeTool({ env, req, ...transcription })),
-    ...createMemoryTools({ db: env.DB, userId: req.userId, scopeId: req.scopeId }),
+    ...createMemoryTools({ db: env.DB, userId: req.userId, scopeId: req.scopeId, where: req }),
     ...createSoulTools(env, req.scopeId),
     ...createHistoryTools({
       db: env.DB,

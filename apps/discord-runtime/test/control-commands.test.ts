@@ -37,6 +37,9 @@ interface InteractionOptions {
   channelId?: string;
 }
 
+/** Where a command of the default interaction runs: the DM channel dm-1. */
+const DM_WHERE = { scopeId: "dm", channelId: "dm-1", parentChannelId: null };
+
 function makeInteraction(options: InteractionOptions = {}) {
   const {
     command = "persona",
@@ -134,6 +137,7 @@ describe("handleControlCommand persona", () => {
       category: "persona",
       key: "name",
       value: "小明",
+      where: DM_WHERE,
     });
     expect(editContents[0]).toBe(ZH.memorySet("人设", "name"));
   });
@@ -189,6 +193,7 @@ describe("handleControlCommand preference", () => {
       category: "preference",
       key: "reply style",
       value: "简短",
+      where: DM_WHERE,
     });
     expect(editContents[0]).toBe(ZH.memoryFull);
   });
@@ -264,7 +269,7 @@ describe("handleControlCommand memory", () => {
 
     await handleControlCommand(interaction, env);
 
-    expect(bodies).toContainEqual({ op: "clear", userId: "user-1" });
+    expect(bodies).toContainEqual({ op: "clear", userId: "user-1", where: DM_WHERE });
     expect(editContents[0]).toBe(ZH.allMemoriesCleared);
   });
 });

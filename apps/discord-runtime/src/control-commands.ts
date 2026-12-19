@@ -1,11 +1,12 @@
 import { AttachmentBuilder, type ChatInputCommandInteraction } from "discord.js";
-import type { MemoryCategory, MemoryResponse, UserMemory } from "@xenoblade/contracts";
+import type { MemoryCategory, MemoryResponse, MemoryWhere, UserMemory } from "@xenoblade/contracts";
 
 import { clearContext, memoryOp, settingsOp } from "./ai-client";
 import type { EnvConfig } from "./env";
 import { messages } from "./i18n";
 import { resolveUiLanguage } from "./language";
 import { MAX_MESSAGE_LENGTH } from "./output";
+import { memoryWhereOf } from "./source-scope";
 
 /** Attachment filename when `/memory show`, `/persona show`, or `/preference list` exceeds 2,000 chars. */
 export const MEMORIES_ATTACHMENT_NAME = "memories.txt";
@@ -42,6 +43,20 @@ export async function handleControlCommand(
   }
 }
 
+/**
+ * The channel a memory command runs in: `/memory show` in a public channel
+ * posts its list there, so it lists only what that channel may read (ADR-020).
+ */
+function whereOf(interaction: ChatInputCommandInteraction): { where?: MemoryWhere } {
+  const where = memoryWhereOf({
+    guildId: interaction.guildId,
+    guild: interaction.guild,
+    channelId: interaction.channelId,
+    channel: interaction.channel,
+  });
+  return where === undefined ? {} : { where };
+}
+
 /** Acknowledge inside Discord's 3s window, then resolve the notice language. */
 async function deferAndLanguage(
   interaction: ChatInputCommandInteraction,
@@ -66,7 +81,11 @@ async function handleCategoryCommand(
 
   try {
     if (sub === "show" || sub === "list") {
-      const response = await memoryOp({ op: "get", userId }, env.workerUrl, env.internalApiToken);
+      const response = await memoryOp(
+        { op: "get", userId, ...whereOf(interaction) },
+        env.workerUrl,
+        env.internalApiToken,
+      );
       const memories = filterMemories(response, category);
       await interaction.editReply(
         buildMemoryListReply(
@@ -86,7 +105,7 @@ async function handleCategoryCommand(
         return;
       }
       const response = await memoryOp(
-        { op: "set", userId, category, key, value },
+        { op: "set", userId, category, key, value, ...whereOf(interaction) },
         env.workerUrl,
         env.internalApiToken,
       );
@@ -105,8 +124,8 @@ async function handleCategoryCommand(
     const key = interaction.options.getString("key")?.trim();
     const request =
       key !== undefined && key !== ""
-        ? { op: "clear" as const, userId, category, key }
-        : { op: "clear" as const, userId, category };
+        ? { op: "clear" as const, userId, category, key, ...whereOf(interaction) }
+        : { op: "clear" as const, userId, category, ...whereOf(interaction) };
     const response = await memoryOp(request, env.workerUrl, env.internalApiToken);
     await interaction.editReply({
       content: response.status === "ok" ? table.memoryCleared(label) : table.memoryError,
@@ -136,7 +155,11 @@ async function handleMemoryCommand(
 
   try {
     if (sub === "show") {
-      const response = await memoryOp({ op: "get", userId }, env.workerUrl, env.internalApiToken);
+      const response = await memoryOp(
+        { op: "get", userId, ...whereOf(interaction) },
+        env.workerUrl,
+        env.internalApiToken,
+      );
       const memories = response.status === "ok" ? response.memories : [];
       await interaction.editReply(
         buildMemoryListReply(table.allMemoriesHeader, formatAllMemories(memories, table), table),
@@ -144,7 +167,11 @@ async function handleMemoryCommand(
       return;
     }
 
-    const response = await memoryOp({ op: "clear", userId }, env.workerUrl, env.internalApiToken);
+    const response = await memoryOp(
+      { op: "clear", userId, ...whereOf(interaction) },
+      env.workerUrl,
+      env.internalApiToken,
+    );
     await interaction.editReply({
       content: response.status === "ok" ? table.allMemoriesCleared : table.memoryError,
     });

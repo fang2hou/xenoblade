@@ -5,6 +5,7 @@ import type {
   GuildMemoryProposal,
   MemoryRequest,
   MemoryResponse,
+  MemoryWhere,
 } from "@xenoblade/contracts";
 
 import {
@@ -16,6 +17,7 @@ import {
   setUserMemory,
   setUserMemoryWithinCap,
 } from "./db";
+import { memoryReadFilter, memorySourceOf } from "./memory-scope";
 
 /**
  * Handle a memory command (get/set/clear) against the `user_memory` table.
@@ -29,7 +31,10 @@ import {
 export async function handleMemory(db: D1Database, req: MemoryRequest): Promise<MemoryResponse> {
   try {
     if (req.op === "get") {
-      return { status: "ok", memories: await getUserMemory(db, req.userId) };
+      return {
+        status: "ok",
+        memories: await getUserMemory(db, req.userId, memoryReadFilter(req.where)),
+      };
     }
 
     if (req.op === "set") {
@@ -39,6 +44,7 @@ export async function handleMemory(db: D1Database, req: MemoryRequest): Promise<
           category: "persona",
           key: req.key,
           value: req.value,
+          source: memorySourceOf(req.where),
         });
       } else {
         const outcome = await setUserMemoryWithinCap(db, {
@@ -46,19 +52,26 @@ export async function handleMemory(db: D1Database, req: MemoryRequest): Promise<
           category: req.category,
           key: req.key,
           value: req.value,
+          source: memorySourceOf(req.where),
         });
         if (outcome === "memory_full") return { status: "error", code: "memory_full" };
       }
-      return { status: "ok", memories: await getUserMemory(db, req.userId) };
+      return {
+        status: "ok",
+        memories: await getUserMemory(db, req.userId, memoryReadFilter(req.where)),
+      };
     }
 
-    // clear
+    // clear — everywhere the entries were written: removing shows nothing.
     await clearUserMemory(db, {
       userId: req.userId,
       category: req.category,
       key: req.key,
     });
-    return { status: "ok", memories: await getUserMemory(db, req.userId) };
+    return {
+      status: "ok",
+      memories: await getUserMemory(db, req.userId, memoryReadFilter(req.where)),
+    };
   } catch (error) {
     console.log(JSON.stringify({ event: "memory_op_error", op: req.op, error: String(error) }));
     return { status: "error", code: "memory_op_failed" };
@@ -211,17 +224,22 @@ async function applyProposal(
   db: D1Database,
   proposal: GuildMemoryProposal,
   updatedBy: string,
+  where: MemoryWhere | undefined,
 ): Promise<{ ok: boolean; code?: string }> {
   if (proposal.guildId === DM_SCOPE) return { ok: false, code: "dm_not_allowed" };
   if (normalizeMemoryKey(proposal.key) !== proposal.key) {
     return { ok: false, code: "invalid_key" };
   }
   if (proposal.action === "delete") {
-    const deleted = await clearGuildMemory(db, {
-      guildId: proposal.guildId,
-      ...(proposal.category === undefined ? {} : { category: proposal.category }),
-      key: proposal.key,
-    });
+    const deleted = await clearGuildMemory(
+      db,
+      {
+        guildId: proposal.guildId,
+        ...(proposal.category === undefined ? {} : { category: proposal.category }),
+        key: proposal.key,
+      },
+      memoryReadFilter(where),
+    );
     return { ok: true, ...(deleted === 0 ? { code: "not_found" } : {}) };
   }
   if (normalizeMemoryValue(proposal.value) !== proposal.value) {
@@ -234,6 +252,7 @@ async function applyProposal(
     value: proposal.value,
     updatedBy,
     now: Date.now(),
+    source: memorySourceOf(where),
   });
   return outcome === "memory_full" ? { ok: false, code: "memory_full" } : { ok: true };
 }
@@ -252,7 +271,10 @@ export async function handleGuildMemoryApply(
   const results: Array<{ id: string; ok: boolean; code?: string }> = [];
   for (const proposal of req.proposals) {
     try {
-      results.push({ id: proposal.id, ...(await applyProposal(db, proposal, req.updatedBy)) });
+      results.push({
+        id: proposal.id,
+        ...(await applyProposal(db, proposal, req.updatedBy, req.where)),
+      });
     } catch (error) {
       console.log(
         JSON.stringify({
