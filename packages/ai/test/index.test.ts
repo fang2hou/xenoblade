@@ -60,10 +60,10 @@ function captureRequests(): Captured[] {
 }
 
 describe("getModelChain", () => {
-  it("runs generation on DeepSeek V4.1 Flash, then its fast lane, both seeing images", () => {
+  it("runs generation on DeepSeek V4.1 Flash seeing images, then its fast lane reading them as text", () => {
     expect(getModelChain(env, "generation")).toEqual([
       { id: "deepseek/deepseek-v4.1-flash", temperature: 0.7, thinking: "low", vision: true },
-      { id: "deepseek/deepseek-v4.1-flash-fast", temperature: 0.7, thinking: "low", vision: true },
+      { id: "deepseek/deepseek-v4.1-flash-fast", temperature: 0.7, thinking: "low", vision: false },
     ]);
   });
 
@@ -74,15 +74,15 @@ describe("getModelChain", () => {
     ]);
   });
 
-  it("runs vision on DeepSeek V4.1 Flash, then its fast lane", () => {
+  it("runs vision on DeepSeek V4.1 Flash, then the dedicated V4 Flash vision model", () => {
     expect(getModelChain(env, "vision")).toEqual([
       { id: "deepseek/deepseek-v4.1-flash", vision: true },
-      { id: "deepseek/deepseek-v4.1-flash-fast", vision: true },
+      { id: "deepseek/deepseek-v4-flash-vision-exp", vision: true },
     ]);
   });
 
-  it("keeps every chat and vision role on DeepSeek V4.1 Flash, with no other model to fall to", () => {
-    for (const role of ["generation", "summarization", "vision"] as const) {
+  it("keeps every chat role on DeepSeek V4.1 Flash, with no other model to fall to", () => {
+    for (const role of ["generation", "summarization"] as const) {
       expect(getModelChain(env, role).map((config) => config.id)).toEqual([
         "deepseek/deepseek-v4.1-flash",
         "deepseek/deepseek-v4.1-flash-fast",

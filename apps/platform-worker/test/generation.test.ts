@@ -183,7 +183,7 @@ describe("generate model options", () => {
     expect(options).not.toHaveProperty("temperature");
   });
 
-  it("falls back to the fast lane on the default chain and still sends it native images", async () => {
+  it("falls back to the fast lane on the default chain, handing it images as vision_describe references", async () => {
     const env = defaultChainEnv();
     vi.mocked(generateText)
       .mockRejectedValueOnce(new Error("primary transient failure"))
@@ -212,9 +212,13 @@ describe("generate model options", () => {
       status: "completed",
       usage: { model: "deepseek/deepseek-v4.1-flash-fast", cacheReadTokens: 10 },
     });
-    // Both DeepSeek lanes read images, so the fallback gets the image inline too.
+    // Only the primary sees images; the fast lane gets a link to look at.
     expect(hasImage(0)).toBe(true);
-    expect(hasImage(1)).toBe(true);
+    expect(hasImage(1)).toBe(false);
+    const fallbackMessages = vi.mocked(generateText).mock.calls[1]?.[0].messages ?? [];
+    expect(JSON.stringify(fallbackMessages.at(-1))).toContain(
+      "[Image: https://cdn.discordapp.com/attachments/1/2/pic.png]",
+    );
 
     const row = await env.DB.prepare("SELECT model, cache_read_tokens FROM interactions").first<{
       model: string;
@@ -1128,7 +1132,7 @@ describe("generate tool loop", () => {
 
 /** Drive the pipeline through every hang and pause it waits on (fake timers), then read its answer. */
 async function settleRun(run: Promise<GenerationResult>): Promise<GenerationResult> {
-  await vi.advanceTimersByTimeAsync(200_000);
+  await vi.advanceTimersByTimeAsync(300_000);
   return run;
 }
 
@@ -1199,9 +1203,11 @@ describe("generate log hygiene", () => {
           event: "attempt_failed",
           messageId: "m1",
           model: "test/failing",
+          index: 0,
           retryable: false,
           error: failure.name,
           statusCode: 502,
+          durationMs: 0,
         },
       ]);
       // The completion is a length and counts, never a preview.
@@ -1225,9 +1231,19 @@ describe("generate log hygiene", () => {
         event: "attempt_failed",
         messageId: "m1",
         model: "test/only",
+        index: 0,
         retryable: false,
         error: "Error",
+        durationMs: 0,
       },
+    ]);
+    expect(loggedEvents().filter((event) => event.event === "generation_failed")).toEqual([
+      expect.objectContaining({
+        model: "test/only",
+        error: "Error",
+        code: "Error",
+        attemptsFailed: 1,
+      }),
     ]);
     expect(JSON.stringify(loggedEvents())).not.toContain(PRIVATE);
   });
@@ -1255,11 +1271,11 @@ describe("generate chain deadline", () => {
 
     const result = await settleRun(generate(env, request()));
 
-    // 135s budget: 60s + 3s pause + 60s + 3s pause leaves 9s for the last model.
-    expect(timeouts).toEqual([60_000, 60_000, 9_000]);
+    // 240s budget: 110s + 3s pause + 110s + 3s pause leaves 14s for the last model.
+    expect(timeouts).toEqual([110_000, 110_000, 14_000]);
     expect(result).toMatchObject({ status: "error", code: "TimeoutError", retryable: true });
     // The Worker answers at its deadline, 15s before the Runtime would give up.
-    expect(await recordedRun(env.DB)).toEqual({ status: "timeout", total_duration_ms: 135_000 });
+    expect(await recordedRun(env.DB)).toEqual({ status: "timeout", total_duration_ms: 240_000 });
     // Model attribution must reflect the fallback model that actually timed out, not the primary.
     const row = await env.DB.prepare("SELECT model FROM interactions").first<{ model: string }>();
     expect(row?.model).toBe("test/c");
@@ -1270,7 +1286,7 @@ describe("generate chain deadline", () => {
     // A tool that ignores its abort signal keeps the first attempt hanging
     // far beyond both its own timeout and the chain's deadline.
     vi.mocked(generateText).mockImplementationOnce(async () => {
-      await hang(300_000);
+      await hang(400_000);
       throw new Error("never reached");
     });
 
@@ -1283,29 +1299,48 @@ describe("generate chain deadline", () => {
       code: "GenerationDeadlineError",
       retryable: true,
     });
-    expect(await recordedRun(env.DB)).toEqual({ status: "timeout", total_duration_ms: 135_000 });
+    expect(await recordedRun(env.DB)).toEqual({ status: "timeout", total_duration_ms: 240_000 });
   });
 
   it("gives up instead of starting an attempt the chain has no time for", async () => {
     const env = makeEnv([{ id: "test/a" }, { id: "test/b" }]);
     // The first attempt outlives its own timeout.
     vi.mocked(generateText).mockImplementationOnce(async () => {
-      await hang(131_000);
-      throw new Error("hung");
+      await hang(234_000);
+      throw new DOMException("timeout exceeded", "TimeoutError");
     });
 
     const result = await settleRun(generate(env, request()));
 
     expect(generateText).toHaveBeenCalledTimes(1);
-    expect(result).toMatchObject({
-      status: "error",
-      code: "GenerationDeadlineError",
-      retryable: true,
-    });
-    expect(await recordedRun(env.DB)).toEqual({ status: "timeout", total_duration_ms: 134_000 });
+    expect(result).toMatchObject({ status: "error", code: "TimeoutError", retryable: true });
+    expect(await recordedRun(env.DB)).toEqual({ status: "timeout", total_duration_ms: 237_000 });
   });
 
-  it("classifies SDK step vs total TimeoutErrors distinctly and logs attemptDurationMs", async () => {
+  it("reports a late provider rejection as itself, not as the deadline that cut off the fallback", async () => {
+    const env = makeEnv([{ id: "test/a" }, { id: "test/b" }]);
+    vi.mocked(generateText).mockImplementationOnce(async () => {
+      await hang(234_000);
+      throw new APICallError({
+        message: "model does not support image input",
+        url: "https://provider.invalid/v1/chat",
+        requestBodyValues: {},
+        statusCode: 400,
+        isRetryable: false,
+      });
+    });
+
+    const result = await settleRun(generate(env, request()));
+
+    expect(generateText).toHaveBeenCalledTimes(1);
+    expect(result).toMatchObject({ status: "error", code: "AI_APICallError", retryable: false });
+    expect(await recordedRun(env.DB)).toEqual({ status: "failed", total_duration_ms: 237_000 });
+    expect(loggedEvents().filter((event) => event.event === "generation_failed")).toEqual([
+      expect.objectContaining({ code: "AI_APICallError", statusCode: 400, attemptsFailed: 1 }),
+    ]);
+  });
+
+  it("classifies SDK step vs total TimeoutErrors distinctly and logs the attempt duration", async () => {
     const env = makeEnv([{ id: "test/a" }]);
     vi.mocked(generateText).mockImplementationOnce(async () => {
       await hang(12_000);
@@ -1323,7 +1358,7 @@ describe("generate chain deadline", () => {
       expect.objectContaining({
         model: "test/a",
         error: "StepTimeoutError",
-        attemptDurationMs: 12_000,
+        durationMs: 12_000,
       }),
     ]);
   });

@@ -1,14 +1,16 @@
 /**
  * Vision tool — describes an image from a URL through the vision chain
- * (DeepSeek V4.1 Flash, then its fast lane) on the Command Code Provider API.
+ * (DeepSeek V4.1 Flash, then the dedicated V4 Flash vision model) on the
+ * Command Code Provider API.
  *
- * Every generation model sees inline images natively; this tool remains an
- * analytical aid for images it only has a link to.
+ * The generation chain's primary sees inline images natively; its text-only
+ * fallback, and any model handed only a link, look at images through here.
  */
 import { generateText } from "ai";
 import type { ToolSet } from "ai";
 import {
   createModel,
+  describeFailure,
   getModelChain,
   resolveMaxOutputTokens,
   runChain,
@@ -56,6 +58,17 @@ export function createVisionTool(env: Env, sessionId: SessionId): ToolSet {
             deadlineAt: started + VISION_DEADLINE_MS,
             minAttemptMs: 1_000,
             deadlineError: () => new Error("vision deadline"),
+            // Metadata only: the URL and the question are request content.
+            onFailure: ({ attempt, error, durationMs }) => {
+              console.log(
+                JSON.stringify({
+                  event: "vision_attempt_failed",
+                  model: attempt.config.id,
+                  ...describeFailure(error),
+                  durationMs,
+                }),
+              );
+            },
             attempt: ({ config, remainingMs }) =>
               generateText({
                 model: createModel(env, config, sessionId),

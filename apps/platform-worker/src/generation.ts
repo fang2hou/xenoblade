@@ -1,4 +1,4 @@
-import { APICallError, generateText, isStepCount, type ModelMessage, type ToolSet } from "ai";
+import { generateText, isStepCount, type ModelMessage, type ToolSet } from "ai";
 
 import {
   ADMIN_GENERATION_LIMITS,
@@ -6,6 +6,7 @@ import {
   composeSystemPrompt,
   conversationSessionId,
   createModel,
+  describeFailure,
   GENERATION_LIMITS,
   getModelChain,
   resolveMaxOutputTokens,
@@ -238,20 +239,20 @@ function isRetryable(error: unknown): boolean {
 
 /**
  * Wall-clock budget for the whole model chain, from the request's arrival.
- * It sits under the Runtime's 150s request timeout (`GENERATION_TIMEOUT_MS`
+ * It sits under the Runtime's 255s request timeout (`GENERATION_TIMEOUT_MS`
  * in discord-runtime), so the Worker answers with a structured result — even
  * when every model of the chain hangs — before the Runtime gives up on the
  * call.
  */
-const CHAIN_DEADLINE_MS = 135_000;
+const CHAIN_DEADLINE_MS = 240_000;
 
 /**
  * Extended wall-clock budget for owner-only server administration sessions,
- * sitting 15s below the Runtime's 195s `ADMIN_GENERATION_TIMEOUT_MS` so the
- * primary attempt has a full 120s for reasoning + batch planning while still
- * leaving room for a fallback attempt if primary fails.
+ * sitting 10s below the Runtime's 295s `ADMIN_GENERATION_TIMEOUT_MS`. Both
+ * stay under the 300s that Node's fetch waits for response headers by
+ * default: the Worker sends its headers only with the finished result.
  */
-const ADMIN_CHAIN_DEADLINE_MS = 180_000;
+const ADMIN_CHAIN_DEADLINE_MS = 285_000;
 
 /**
  * Smallest budget still worth handing to a model attempt. With less of the
@@ -623,6 +624,9 @@ async function runGenerationPipeline(
   let result: Awaited<ReturnType<typeof generateText>> | undefined;
   let finalReply = "";
   let usedModel = chain[0]?.id ?? "unknown";
+  let attemptsFailed = 0;
+  const imageCount =
+    req.attachments?.filter((a) => a.contentType?.startsWith("image/")).length ?? 0;
 
   try {
     await runChain({
@@ -636,24 +640,19 @@ async function runGenerationPipeline(
       isFatal: (error) =>
         error instanceof GenerationDeadlineError || error instanceof OutputTruncatedError,
       onFailure: ({ attempt, error, durationMs }) => {
-        const timedOut = isTimeout(error);
+        attemptsFailed += 1;
         console.log(
           JSON.stringify({
             event: "attempt_failed",
             messageId: req.messageId,
             model: attempt.config.id,
+            index: attempt.index,
             retryable: isRetryable(error),
             // Never the message: a provider or a tool may fill it with
             // request content, which no log may carry in any scope.
-            error: timedOut
-              ? classifyErrorCode(error)
-              : error instanceof Error
-                ? error.name
-                : typeof error,
-            ...(APICallError.isInstance(error) && error.statusCode !== undefined
-              ? { statusCode: error.statusCode }
-              : {}),
-            ...(timedOut ? { attemptDurationMs: durationMs } : {}),
+            ...describeFailure(error),
+            ...(isTimeout(error) ? { error: classifyErrorCode(error) } : {}),
+            durationMs,
             ...(error instanceof OutputTruncatedError
               ? {
                   finishReason: error.finishReason,
@@ -683,6 +682,19 @@ async function runGenerationPipeline(
         const attemptMeter = meter.attempt();
         const supportsVision = config.vision ?? isPrimary;
         const attemptMessages = supportsVision ? messagesWithImages : messagesTextOnly;
+        const attemptStartedAt = Date.now();
+        console.log(
+          JSON.stringify({
+            event: "attempt_started",
+            messageId: req.messageId,
+            model: config.id,
+            index,
+            adminSession,
+            ...(imageCount > 0 ? { images: imageCount, inlineImages: supportsVision } : {}),
+            remainingMs,
+            timeoutMs: attemptTimeout,
+          }),
+        );
 
         try {
           result = await withDeadline(
@@ -721,6 +733,17 @@ async function runGenerationPipeline(
           throw error;
         }
         attemptMeter.commit(result.usage);
+        console.log(
+          JSON.stringify({
+            event: "attempt_completed",
+            messageId: req.messageId,
+            model: config.id,
+            index,
+            durationMs: Date.now() - attemptStartedAt,
+            steps: result.steps.length,
+            finishReason: result.finishReason,
+          }),
+        );
 
         finalReply = result.text;
 
@@ -886,6 +909,19 @@ async function runGenerationPipeline(
     const named = error instanceof Error || error instanceof DOMException ? error : null;
     const code = classifyErrorCode(error);
     const errorMsg = named === null ? String(error) : named.message;
+    console.log(
+      JSON.stringify({
+        event: "generation_failed",
+        messageId: req.messageId,
+        requestId,
+        model: usedModel,
+        adminSession,
+        ...describeFailure(error),
+        code,
+        attemptsFailed,
+        totalDurationMs: Date.now() - now,
+      }),
+    );
     if (reservationId !== null) await safeFinish(env.DB, reservationId);
     await safeRecord(env.DB, {
       id: requestId,

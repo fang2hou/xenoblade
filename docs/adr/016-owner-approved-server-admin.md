@@ -62,7 +62,7 @@ Production evidence: a "summarize last week of a busy channel" admin turn hit `a
 ## Consequences
 
 - **Positive**: preserves ADR-002 credential isolation; blocks public-channel prompt injection via `bot_soul`/`guild_memory` omission; prevents double execution and preview/execution drift; enforces anti-lockout guards and Audit Log attribution.
-- **Negative**: requires `GuildMembers` privileged intent on the Runtime, extra `/internal/v1/admin/plans/*` routes, elevated generation timeouts (`120s` per attempt / `180s` chain deadline / `195s` Runtime timeout) for bulk reasoning, and syncing `ADMIN_GUILD_ID` + `ADMIN_OWNER_USER_ID` to both tiers.
+- **Negative**: requires `GuildMembers` privileged intent on the Runtime, extra `/internal/v1/admin/plans/*` routes, elevated generation timeouts (`140s` per attempt / `285s` chain deadline / `295s` Runtime timeout, amended 2026-12-19 from 120s / 180s / 195s; ordinary turns moved from 60s / 135s / 150s to 110s / 240s / 255s) for bulk reasoning, and syncing `ADMIN_GUILD_ID` + `ADMIN_OWNER_USER_ID` to both tiers.
 - **Neutral**: disabled by default (fail-closed) when either `ADMIN_*` variable is unset.
 
 ## Review Triggers
