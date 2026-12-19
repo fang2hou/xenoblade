@@ -2,6 +2,7 @@ import { PermissionFlagsBits, type Client, type Message } from "discord.js";
 import type { DiscordAttachment } from "@xenoblade/contracts";
 
 import { isVoiceMessage, toWireAttachment } from "./history";
+import { canReplyRead, replyChannelOf, type ChannelLookup } from "./source-scope";
 
 /** Message links followed per turn. */
 const MAX_LINKS = 2;
@@ -15,8 +16,10 @@ const MESSAGE_LINK =
  *
  * A link counts only when it points into the same guild, at a channel both the
  * author and the bot can read — so linking never shows the bot anything the
- * author could not open themselves. Never throws; a link that cannot be read
- * is skipped.
+ * author could not open themselves — and that the source policy lets the
+ * message's channel read, so nothing private to a narrower audience surfaces
+ * where a wider one reads the reply. Never throws; a link that cannot be read
+ * is skipped, and the Worker tells the model it is not accessible.
  */
 export async function fetchLinkedAudio(
   message: Message,
@@ -35,6 +38,15 @@ export async function fetchLinkedAudio(
     try {
       const channel = await client.channels.fetch(channelId);
       if (channel === null || !channel.isTextBased() || channel.isDMBased()) continue;
+      const lookup: ChannelLookup = (id) => guild.channels.cache.get(id);
+      if (
+        !canReplyRead(replyChannelOf(message.channel, guild.id), channel.guildId, channel, lookup)
+      ) {
+        console.log(
+          JSON.stringify({ event: "linked_audio_out_of_scope", messageId: message.id, channelId }),
+        );
+        continue;
+      }
       const botId = client.user?.id;
       const readable =
         message.member !== null &&

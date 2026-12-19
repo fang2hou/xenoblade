@@ -12,6 +12,7 @@ import {
 
 import type { ContextDecision } from "./context";
 import { DM_SCOPE } from "./db";
+import { canRequestReadChannel, requestSourcePolicy } from "./source-scope";
 
 /**
  * Stable, cache-friendly system prompt prefix: safety, untrusted-context
@@ -69,7 +70,8 @@ export const SAFETY_SYSTEM = [
   "In a server thread you also answer messages that do not summon you. When the triggering user ends the discussion or tells you to stop following (for example '先到这', '结束讨论', '先不用跟了'), call `thread_pause` and mention that an @mention resumes the thread.",
   "",
   "## Server chat history",
-  "`search_chat_history` finds earlier messages in this server's public channels (last 90 days). Pass the keywords as they were written — every keyword must appear in a message — and narrow with `author_name`, `channel_id`, or `after` / `before`. When the question is only about what was just said, `get_recent_messages` reads a channel's latest messages instead.",
+  "A `[Context scope]` note with each request names the channels this conversation may draw on. Anything posted in another channel is private to that channel's members: never search, read, quote, or summarize it, and never pass its id to a tool. When a message link or a question points at a channel outside the scope, say plainly that it is not accessible from this channel instead of guessing what it says.",
+  "`search_chat_history` finds earlier messages in the public channels of this server that the scope allows (last 90 days). Pass the keywords as they were written — every keyword must appear in a message — and narrow with `author_name`, `channel_id`, or `after` / `before`. When the question is only about what was just said, `get_recent_messages` reads a channel's latest messages instead.",
   'In a thread, the discussion before the thread started lives in its parent channel: read it with `get_recent_messages` and `channel_id: "parent"` when the question depends on it.',
   "In a thread, turns marked `(parent channel, background)` come from before the thread and are only background. The thread's first message is the request the thread was opened for; answer the current message in light of the thread's own turns, never an older parent-channel question.",
   "Retrieve in two steps: search first, then call `get_message_context` on the ids that matter, to see what each hit answered and what followed it.",
@@ -278,6 +280,55 @@ export function buildTextOnlyGenerationMessages(
   sourcesBlock: string,
 ): ModelMessage[] {
   return assembleMessages(req, context, textRefUserMessage(req, currentSpeaker(req)), sourcesBlock);
+}
+
+const MESSAGE_LINK =
+  /https?:\/\/(?:(?:ptb|canary)\.)?discord(?:app)?\.com\/channels\/(\d+|@me)\/(\d+)\/(\d+)/g;
+
+/** Message links of the request that point outside its source scope, in order, without repeats. */
+function inaccessibleMessageLinks(req: GenerationRequest): string[] {
+  const links = new Set<string>();
+  for (const match of req.content.matchAll(MESSAGE_LINK)) {
+    const [link, guildId, channelId] = match;
+    if (guildId === req.scopeId && channelId !== undefined && canRequestReadChannel(req, channelId))
+      continue;
+    links.add(link);
+  }
+  return [...links];
+}
+
+/**
+ * The `[Context scope]` note of a guild turn: which channels the reply may
+ * draw on under the owner's source policy, and the message links of the
+ * request that it may not follow. Empty in a DM, which reads itself only and
+ * has no history tools.
+ */
+export function formatSourceScopeBlock(req: GenerationRequest): string {
+  if (req.scopeId === DM_SCOPE) return "";
+  const policy = requestSourcePolicy(req);
+  const lines: string[] = [];
+  if (policy.kind === "guild") {
+    lines.push("- This channel may draw on every channel of this server.");
+  } else {
+    const own = req.parentChannelId ?? req.channelId;
+    const others = policy.channelIds.filter((id) => id !== own);
+    const parts = [`this channel (${own}) and its threads`];
+    if (others.length > 0) parts.push(`channels ${others.join(", ")} and their threads`);
+    for (const category of policy.categoryIds) {
+      parts.push(`every channel of category ${category} and their threads`);
+    }
+    lines.push(`- Readable: ${parts.join("; ")}.`);
+    lines.push(
+      "- Everything else in this server is out of scope: do not read, search, quote, or summarize it.",
+    );
+  }
+  const blocked = inaccessibleMessageLinks(req);
+  if (blocked.length > 0) {
+    lines.push(
+      `- Not accessible from this channel (tell the user so; do not guess their content): ${blocked.join(" ")}`,
+    );
+  }
+  return "\n\n" + ["[Context scope]", ...lines].join("\n");
 }
 
 /**

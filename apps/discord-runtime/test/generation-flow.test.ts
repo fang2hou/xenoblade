@@ -543,6 +543,7 @@ describe("a summon in a text channel", () => {
       channelId: THREAD,
       parentChannelId: CHANNEL,
       publicChannelIds: [],
+      sourceChannelIds: [THREAD, CHANNEL],
       authorLabels: { [USER]: "User" },
       userId: USER,
       userDisplayName: "User",
@@ -1514,7 +1515,7 @@ describe("admin read hops (ADR-016 amendment)", () => {
   async function runAdminTurn(): Promise<{ channel: FakeChannel }> {
     const channel = fakeChannel("text");
     vi.mocked(fetchHistory).mockResolvedValue(historyOf("m1"));
-    vi.mocked(executeDiscordReads).mockImplementation(async (_client, _admin, requests) =>
+    vi.mocked(executeDiscordReads).mockImplementation(async (_client, _admin, _reply, requests) =>
       requests.map((req) => ({ id: req.id, path: req.path, ok: true, status: 200, data: {} })),
     );
     const test = setup();

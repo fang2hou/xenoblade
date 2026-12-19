@@ -589,7 +589,7 @@ describe("history tools and what may be read back", () => {
 
     const tools = createFirstPartyTools(
       env(context.db),
-      aRequest({ publicChannelIds: [C1] }),
+      aRequest({ publicChannelIds: [C1], sourceChannelIds: [C1, C2] }),
       context.resetAt,
       TEST_SESSION_ID,
     );

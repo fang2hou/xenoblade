@@ -10,6 +10,7 @@ import {
   userHasBotTurns,
   type RecalledCandidate,
 } from "./history-index";
+import { sourceReadScope } from "./source-scope";
 
 // ── Triggers ──────────────────────────────────────────────────────────────
 
@@ -171,6 +172,7 @@ export async function recallForTurn(
     const candidates = await recallCandidates(db, {
       guildId: req.scopeId,
       publicChannelIds: req.publicChannelIds,
+      ...sourceReadScope(req),
       resetAt: cutoff,
       containerChannelId: req.channelId,
       ...(thread === null ? {} : { cutoffChannelIds: [thread.parentChannelId] }),

@@ -10,6 +10,7 @@ import { createMemoryTools } from "./memory-tools";
 import { createReadUrlTool } from "./read-url";
 import { createSearchTools, type WebSearchBudget } from "./search";
 import { createSoulTools } from "./soul-tools";
+import { sourceReadScope } from "../source-scope";
 import type { TranscriptScope } from "../transcription";
 import { createTranscribeTool } from "./transcribe";
 import { createVisionTool } from "./vision";
@@ -54,6 +55,7 @@ export function createFirstPartyTools(
       channelId: req.channelId,
       parentChannelId: req.parentChannelId ?? null,
       ...(req.publicChannelIds === undefined ? {} : { publicChannelIds: req.publicChannelIds }),
+      ...sourceReadScope(req),
       ...(req.authorLabels === undefined ? {} : { authorLabels: req.authorLabels }),
       resetAt,
     }),

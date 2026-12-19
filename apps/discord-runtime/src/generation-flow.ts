@@ -11,6 +11,7 @@ import {
   type GenerationRequest,
   type GenerationResult,
   type HistoryMessage,
+  type ReplyChannel,
   type SummonKind,
   type UiLanguage,
 } from "@xenoblade/contracts";
@@ -66,6 +67,7 @@ import { generate } from "./ai-client";
 import { inlineImageAttachments } from "./image-inline";
 import { handleDmMessage } from "./dm-commands";
 import { isPublicChannel, publicChannelIds, type HistoryIngestBuffer } from "./history-ingest";
+import { sourceChannelIdsFor } from "./source-scope";
 import { resolveUiLanguageBounded } from "./language";
 import { messages, stagedMilestones } from "./i18n";
 
@@ -445,6 +447,11 @@ async function runGeneration(
   const scopeId = scopeIdFromMessage(message);
   const parentChannelId = target.thread?.parentId ?? null;
   const publicIds = publicChannelIds(message.guild);
+  const sourceIds = sourceChannelIdsFor(message.guild, {
+    guildId: message.guild?.id ?? null,
+    channelId: target.channelId,
+    threadParentId: parentChannelId,
+  });
   const adminProtectedIds = resolveAdminTurnContext(
     target.channel,
     scopeId,
@@ -464,6 +471,7 @@ async function runGeneration(
     channelId: target.channelId,
     parentChannelId,
     ...(publicIds === undefined ? {} : { publicChannelIds: publicIds }),
+    ...(sourceIds === undefined ? {} : { sourceChannelIds: sourceIds }),
     authorLabels: Object.fromEntries(labels),
     ...(adminProtectedIds === null
       ? {}
@@ -747,6 +755,11 @@ async function runContinuation(
     : {
         ...request,
         publicChannelIds: publicChannelIds(channel.guild),
+        sourceChannelIds: sourceChannelIdsFor(channel.guild, {
+          guildId: channel.guild.id,
+          channelId: request.channelId,
+          threadParentId: request.parentChannelId ?? null,
+        }),
         ...(adminProtectedIds === null
           ? { adminMode: undefined, adminProtectedChannelIds: undefined }
           : { adminMode: true, adminProtectedChannelIds: adminProtectedIds }),
@@ -845,6 +858,11 @@ async function executeGeneration(
           client,
           runtime.env.admin,
           result.discordReadRequests,
+          {
+            guildId: request.scopeId,
+            channelId: request.channelId,
+            threadParentId: request.parentChannelId ?? null,
+          },
         );
         accumulatedReads.push(...fetched);
         console.log(
@@ -897,9 +915,10 @@ async function executeAdminReads(
   client: Client,
   admin: AdminRuntimeConfig,
   requests: readonly DiscordReadRequest[],
+  reply: ReplyChannel,
 ): Promise<DiscordReadResult[]> {
   try {
-    return await executeDiscordReads(client, admin, requests);
+    return await executeDiscordReads(client, admin, reply, requests);
   } catch (error) {
     console.log(JSON.stringify({ event: "admin_reads_failed", error: String(error) }));
     return requests.map((req) => ({

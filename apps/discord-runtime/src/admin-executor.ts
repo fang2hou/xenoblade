@@ -6,10 +6,14 @@ import {
   type AdminStepResult,
   type DiscordReadRequest,
   type DiscordReadResult,
+  type ReplyChannel,
+  canReadSource,
+  sourcePolicyFor,
 } from "@xenoblade/contracts";
 
 import type { AdminRuntimeConfig } from "./env";
 import { disambiguate, resolveMemberNames } from "./labels";
+import { sourceChannelOf, type ScopeChannel } from "./source-scope";
 
 const SNOWFLAKE_RE = /^\d{17,20}$/;
 const UNSAFE_PATH_CHARS = /[\s?#\\]|%2e|%2f|%5c/i;
@@ -454,17 +458,53 @@ function errorDetail(error: unknown): { httpStatus?: number; message: string } {
   return { message: String(error).slice(0, 240) };
 }
 
+function asScopeChannel(id: string, raw: unknown): ScopeChannel | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const parentId = "parentId" in raw && typeof raw.parentId === "string" ? raw.parentId : null;
+  const thread = "isThread" in raw && typeof raw.isThread === "function" && raw.isThread() === true;
+  return { id, parentId, isThread: () => thread };
+}
+
+/**
+ * Whether a read returns message content the source policy keeps from the
+ * admin channel: a channel's messages or pins in a channel the policy does not
+ * admit, or a guild-wide message search under a policy narrower than the
+ * guild. Reads that carry no message content are never refused here.
+ */
+async function isOutOfSourceScope(
+  client: AdminDiscordClient,
+  route: ValidatedRoute,
+  reply: ReplyChannel,
+): Promise<boolean> {
+  const policy = sourcePolicyFor(reply);
+  if (policy.kind === "guild") return false;
+  if (route.root === "guilds") return route.segments[2] === "messages";
+  if (route.root !== "channels") return false;
+  const sub = route.segments[2];
+  if (sub !== "messages" && sub !== "pins") return false;
+  const cached = client.channels.cache.get(route.targetId);
+  const channel = asScopeChannel(
+    route.targetId,
+    cached ?? (await client.channels.fetch(route.targetId).catch(() => null)),
+  );
+  if (channel === null) return true;
+  const lookup = (id: string) => asScopeChannel(id, client.channels.cache.get(id));
+  return !canReadSource(policy, sourceChannelOf(channel, lookup));
+}
+
 /**
  * Execute Runtime-proxied read-only Discord REST GET queries for an authorized
  * admin session. Independently enforces target-guild resource ownership and
+ * the source policy of the channel the admin turn runs in (`reply`), and
  * trims oversized payloads before returning data to the Worker.
  */
 export async function executeDiscordReads(
   client: AdminDiscordClient,
   admin: AdminRuntimeConfig,
+  reply: ReplyChannel,
   requests: readonly DiscordReadRequest[],
 ): Promise<DiscordReadResult[]> {
-  const results = await runDiscordReads(client, admin, requests);
+  const results = await runDiscordReads(client, admin, reply, requests);
   const pagingById = new Map(requests.map((req) => [req.id, req.paging]));
   return results.map((result) => {
     const paging = pagingById.get(result.id);
@@ -475,6 +515,7 @@ export async function executeDiscordReads(
 async function runDiscordReads(
   client: AdminDiscordClient,
   admin: AdminRuntimeConfig,
+  reply: ReplyChannel,
   requests: readonly DiscordReadRequest[],
 ): Promise<DiscordReadResult[]> {
   const results: DiscordReadResult[] = [];
@@ -504,6 +545,16 @@ async function runDiscordReads(
         });
         continue;
       }
+    }
+    if (await isOutOfSourceScope(client, route, reply)) {
+      results.push({
+        id: req.id,
+        path: route.normalizedPath,
+        ...(req.query === undefined ? {} : { query: req.query }),
+        ok: false,
+        error: "not_accessible_from_this_channel",
+      });
+      continue;
     }
 
     try {

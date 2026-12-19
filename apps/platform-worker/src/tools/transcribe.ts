@@ -9,6 +9,7 @@ import {
   type TranscriptScope,
   type TranscribeContext,
 } from "../transcription";
+import { canRequestReadChannel } from "../source-scope";
 import { defineTool, shortText } from "./define";
 
 /** Transcriptions one generation's model may request through the tool. */
@@ -47,10 +48,15 @@ export type TranscribeOutput =
   | { transcripts: Array<{ source: string; transcript: string }>; error?: undefined }
   | { transcripts: null; error: string };
 
-/** Whether the conversation this request runs in may read audio posted in `channelId`. */
+/**
+ * Whether the conversation this request runs in may read audio posted in
+ * `channelId`: its own channel or a public one, and either way a channel the
+ * reply's source policy admits.
+ */
 function isReadableChannel(req: GenerationRequest, channelId: string): boolean {
   if (channelId === req.channelId || channelId === req.parentChannelId) return true;
-  return req.scopeId !== "dm" && (req.publicChannelIds?.includes(channelId) ?? false);
+  if (req.scopeId === "dm" || req.publicChannelIds?.includes(channelId) !== true) return false;
+  return canRequestReadChannel(req, channelId);
 }
 
 function extensionType(name: string): string | undefined {

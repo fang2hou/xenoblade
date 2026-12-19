@@ -6,6 +6,8 @@
  * Both apps import from here; CI contract tests verify compatibility.
  */
 
+export * from "./source-policy";
+
 // ── Discord Message Envelope ──────────────────────────────────────────────
 
 export interface DiscordAttachment {
@@ -119,6 +121,15 @@ export interface GenerationRequest {
    * is no longer readable. Omitted in a DM.
    */
   publicChannelIds?: string[];
+  /**
+   * Channels whose content this turn may read as context, by the owner's
+   * source policy ({@link sourcePolicyFor}) for the channel it answers in:
+   * the channels and the cached threads the policy admits, as the Runtime's
+   * channel cache resolves them. A thread of a listed channel counts as
+   * listed. The Worker reads stored messages of these channels only, unless
+   * the policy admits the whole guild. Omitted in a DM.
+   */
+  sourceChannelIds?: string[];
   /**
    * The Runtime's current label (ADR-017: server nickname, display name,
    * username) for each account of the conversation, by author id. The history
