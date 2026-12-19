@@ -1328,3 +1328,119 @@ describe("generate chain deadline", () => {
     ]);
   });
 });
+
+describe("language drift guard", () => {
+  function reply(text: string, outputTokens = 10) {
+    return {
+      text,
+      usage: { inputTokens: 100, outputTokens, inputTokenDetails: {} },
+      toolResults: [],
+      steps: [{}],
+    } as unknown as Ai.GenerateTextResult<Ai.ToolSet, never, never>;
+  }
+
+  function loggedEvents(): Record<string, unknown>[] {
+    return vi
+      .mocked(console.log)
+      .mock.calls.map((call) => JSON.parse(String(call[0])) as Record<string, unknown>);
+  }
+
+  it("retries a zh user's reply that drifted into Korean once, on the same model, with a language note", async () => {
+    const env = makeEnv([{ id: "test/primary" }, { id: "test/fallback" }]);
+    vi.mocked(generateText)
+      .mockResolvedValueOnce(reply("这个问题的答案是这样的。그리고 다음 단계는 설치입니다.", 20))
+      .mockResolvedValueOnce(reply("这个问题的答案是这样的。下一步是安装。", 15));
+
+    const result = await generate(env, request({ content: "怎么安装这个插件？" }));
+
+    expect(result).toMatchObject({
+      status: "completed",
+      reply: "这个问题的答案是这样的。下一步是安装。",
+      usage: { model: "test/primary", inputTokens: 200, outputTokens: 35 },
+    });
+    expect(generateText).toHaveBeenCalledTimes(2);
+    const retry = vi.mocked(generateText).mock.calls[1]?.[0];
+    expect(String(retry?.system)).toContain(systemPrompt());
+    expect(String(retry?.system)).toMatch(/drifted into Korean[\s\S]*entire reply in Chinese/);
+    expect(retry?.toolChoice).toBe("none");
+    const events = loggedEvents();
+    expect(events).toContainEqual(
+      expect.objectContaining({ event: "language_drift_retry", scripts: { hangul: 13 } }),
+    );
+    expect(events).toContainEqual(expect.objectContaining({ event: "language_drift_corrected" }));
+    // Counts only: no log line carries the reply.
+    expect(JSON.stringify(events)).not.toContain("그리고");
+  });
+
+  it("sends the less drifted attempt when the retry still drifts, and logs counts only", async () => {
+    const env = makeEnv([{ id: "test/primary" }]);
+    vi.mocked(generateText)
+      .mockResolvedValueOnce(reply("答案：그리고 다음 단계는 설치입니다."))
+      .mockResolvedValueOnce(reply("答案：下一步是安装，그리고 끝."));
+
+    const result = await generate(env, request({ content: "怎么安装？" }));
+
+    expect(result).toMatchObject({ status: "completed", reply: "答案：下一步是安装，그리고 끝." });
+    expect(generateText).toHaveBeenCalledTimes(2);
+    expect(loggedEvents()).toContainEqual(
+      expect.objectContaining({
+        event: "language_drift_persisted",
+        scripts: { hangul: 13 },
+        retryScripts: { hangul: 4 },
+        sent: "retry",
+      }),
+    );
+  });
+
+  it("does not retry a zh user's reply that quotes Russian in a code block", async () => {
+    const env = makeEnv([{ id: "test/primary" }]);
+    const text = "错误信息是这样的：\n```\nОшибка: файл не найден\n```\n意思是找不到文件。";
+    vi.mocked(generateText).mockResolvedValueOnce(reply(text));
+
+    const result = await generate(env, request({ content: "这个报错什么意思？" }));
+
+    expect(result).toMatchObject({ status: "completed", reply: text });
+    expect(generateText).toHaveBeenCalledTimes(1);
+  });
+
+  it("lets a ja user's reply use kana", async () => {
+    const env = makeEnv([{ id: "test/primary" }]);
+    const text = "はい、このプラグインは設定画面からインストールできます。";
+    vi.mocked(generateText).mockResolvedValueOnce(reply(text));
+
+    const result = await generate(
+      env,
+      request({ content: "このプラグインはどうやって入れますか？" }),
+    );
+
+    expect(result).toMatchObject({ status: "completed", reply: text });
+    expect(generateText).toHaveBeenCalledTimes(1);
+  });
+
+  it("retries a zh user's reply that drifted into kana", async () => {
+    const env = makeEnv([{ id: "test/primary" }]);
+    vi.mocked(generateText)
+      .mockResolvedValueOnce(reply("可以的，设定画面からインストールできます。"))
+      .mockResolvedValueOnce(reply("可以的，在设置页面安装即可。"));
+
+    const result = await generate(env, request({ content: "这个插件怎么装？" }));
+
+    expect(result).toMatchObject({ status: "completed", reply: "可以的，在设置页面安装即可。" });
+    expect(generateText).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps the original reply when the retry fails", async () => {
+    const env = makeEnv([{ id: "test/primary" }]);
+    const drifted = "答案：그리고 다음 단계는 설치입니다.";
+    vi.mocked(generateText)
+      .mockResolvedValueOnce(reply(drifted))
+      .mockRejectedValueOnce(new Error("upstream 500"));
+
+    const result = await generate(env, request({ content: "怎么安装？" }));
+
+    expect(result).toMatchObject({ status: "completed", reply: drifted });
+    expect(loggedEvents()).toContainEqual(
+      expect.objectContaining({ event: "language_drift_retry_failed", error: "Error" }),
+    );
+  });
+});

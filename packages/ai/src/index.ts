@@ -70,13 +70,13 @@ export const ADMIN_GENERATION_LIMITS = {
 /**
  * Per-model output token ceilings of the chain models. Command Code's
  * `/models` publishes no output limit: V4.1 Flash carries DeepSeek's published
- * 384K, and the fast lane, whose limit is unpublished, the lower 262,144 other
- * DeepSeek V4.1 lanes serve. Used to clamp requested `maxOutputTokens` so an
- * admin turn (327,680) falling back to the fast lane never receives a 400.
+ * 384K, and so does the fast lane, which Command Code states serves the
+ * full-weight model. Used to clamp requested `maxOutputTokens` so no request
+ * above a model's ceiling ever receives a 400.
  */
 export const MODEL_MAX_OUTPUT_TOKENS: Readonly<Record<string, number>> = {
   "deepseek/deepseek-v4.1-flash": 384_000,
-  "deepseek/deepseek-v4.1-flash-fast": 262_144,
+  "deepseek/deepseek-v4.1-flash-fast": 384_000,
 };
 
 /** Known hard output token ceiling for a model, or undefined when unknown. */

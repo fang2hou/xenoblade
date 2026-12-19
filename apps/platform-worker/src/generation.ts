@@ -56,6 +56,13 @@ import { extractSoulProposal, formatSoulSegment, getBotSoul } from "./soul";
 import { recordLastReply, recordLastTurn } from "./thread-sessions";
 import { transcriptScopeOf, withTranscripts } from "./transcription";
 import {
+  allowedScripts,
+  detectLanguageDrift,
+  languageRetryNote,
+  type GuardedScript,
+  type LanguageDrift,
+} from "./language-guard";
+import {
   ADMIN_GUIDANCE,
   buildGenerationMessages,
   buildTextOnlyGenerationMessages,
@@ -333,6 +340,62 @@ async function withDeadline<T>(attempt: Promise<T>, ms: number): Promise<T> {
 }
 
 /**
+ * One retry of a reply that drifted into a script nobody in the conversation
+ * wrote, with a system note naming the required language. Returns the better
+ * of the two replies — fewer foreign letters, the original on a tie or any
+ * retry failure. Logs counts only: the reply may carry anyone's content.
+ */
+async function retryLanguageDrift(options: {
+  req: GenerationRequest;
+  model: string;
+  reply: string;
+  drift: LanguageDrift;
+  allowed: ReadonlySet<GuardedScript>;
+  retryRemainingMs: number;
+  run: (note: string, timeoutMs: number) => Promise<string>;
+}): Promise<string> {
+  const { req, model, reply, drift } = options;
+  const base = { messageId: req.messageId, model, scripts: drift.scripts };
+  if (options.retryRemainingMs < MIN_ATTEMPT_MS) {
+    console.log(JSON.stringify({ event: "language_drift_unretried", ...base }));
+    return reply;
+  }
+  console.log(JSON.stringify({ event: "language_drift_retry", ...base }));
+  let retried: string;
+  try {
+    retried = await options.run(languageRetryNote(req.content, drift), options.retryRemainingMs);
+  } catch (error) {
+    console.log(
+      JSON.stringify({
+        event: "language_drift_retry_failed",
+        ...base,
+        error: error instanceof Error ? error.name : typeof error,
+      }),
+    );
+    return reply;
+  }
+  if (retried.trim() === "" || containsLeakedToolMarkup(retried)) {
+    console.log(JSON.stringify({ event: "language_drift_retry_unusable", ...base }));
+    return reply;
+  }
+  const retryDrift = detectLanguageDrift(retried, options.allowed);
+  if (retryDrift === undefined) {
+    console.log(JSON.stringify({ event: "language_drift_corrected", ...base }));
+    return retried;
+  }
+  const retryBetter = retryDrift.foreignLetters < drift.foreignLetters;
+  console.log(
+    JSON.stringify({
+      event: "language_drift_persisted",
+      ...base,
+      retryScripts: retryDrift.scripts,
+      sent: retryBetter ? "retry" : "original",
+    }),
+  );
+  return retryBetter ? retried : reply;
+}
+
+/**
  * Did the run stop because it ran out of time — the chain's deadline, or the
  * attempt's own timeout (the SDK aborts with an error named `TimeoutError`)?
  */
@@ -555,6 +618,8 @@ async function runGenerationPipeline(
   const chain = getModelChain(env, "generation");
   const chainDeadline = now + (adminSession ? ADMIN_CHAIN_DEADLINE_MS : CHAIN_DEADLINE_MS);
 
+  const replyScripts = allowedScripts(req);
+
   let result: Awaited<ReturnType<typeof generateText>> | undefined;
   let finalReply = "";
   let usedModel = chain[0]?.id ?? "unknown";
@@ -763,6 +828,55 @@ async function runGenerationPipeline(
             throw new ChainNext(failure);
           }
         }
+
+        if (hopSuspended) return;
+        const drift = detectLanguageDrift(finalReply, replyScripts);
+        if (drift === undefined) return;
+        finalReply = await retryLanguageDrift({
+          req,
+          drift,
+          reply: finalReply,
+          allowed: replyScripts,
+          retryRemainingMs: chainDeadline - Date.now(),
+          run: (note, timeoutMs) => {
+            const retryMeter = meter.attempt();
+            // The tool calls already made stay part of the turn; the retry
+            // only rewrites the answer, so no tool runs twice.
+            const priorMessages =
+              result?.steps.slice(0, -1).flatMap((step) => step.response?.messages ?? []) ?? [];
+            return withDeadline(
+              generateText({
+                model,
+                system: `${system}\n\n${note}`,
+                messages: [...attemptMessages, ...priorMessages],
+                tools: allTools,
+                toolChoice: "none",
+                stopWhen: isStepCount(1),
+                maxRetries: 0,
+                timeout: Math.min(
+                  adminSession
+                    ? ADMIN_GENERATION_LIMITS.timeout.totalMs
+                    : GENERATION_LIMITS.timeout.totalMs,
+                  timeoutMs,
+                ),
+                maxOutputTokens: attemptMaxOutputTokens,
+                onStepEnd: retryMeter.onStepEnd,
+                ...(config.temperature !== undefined ? { temperature: config.temperature } : {}),
+              }),
+              timeoutMs,
+            ).then(
+              (retry) => {
+                retryMeter.commit(retry.usage);
+                return retry.text;
+              },
+              (error: unknown) => {
+                retryMeter.commit();
+                throw error;
+              },
+            );
+          },
+          model: config.id,
+        });
       },
     });
   } catch (error) {

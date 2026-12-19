@@ -112,7 +112,7 @@ describe("getModelChain", () => {
 
   it("clamps requested maxOutputTokens to known per-model hard ceilings", () => {
     const fast = { id: "deepseek/deepseek-v4.1-flash-fast" };
-    expect(resolveMaxOutputTokens(fast, ADMIN_GENERATION_LIMITS.maxOutputTokens)).toBe(262_144);
+    expect(resolveMaxOutputTokens(fast, ADMIN_GENERATION_LIMITS.maxOutputTokens)).toBe(327_680);
     expect(resolveMaxOutputTokens(fast, GENERATION_LIMITS.maxOutputTokens)).toBe(163_840);
     expect(
       resolveMaxOutputTokens(
@@ -122,7 +122,7 @@ describe("getModelChain", () => {
     ).toBe(327_680);
     // An explicit per-model override is respected unless it exceeds the ceiling.
     expect(resolveMaxOutputTokens({ ...fast, maxOutputTokens: 4_096 }, 327_680)).toBe(4_096);
-    expect(resolveMaxOutputTokens({ ...fast, maxOutputTokens: 500_000 }, 327_680)).toBe(262_144);
+    expect(resolveMaxOutputTokens({ ...fast, maxOutputTokens: 500_000 }, 327_680)).toBe(384_000);
     expect(resolveMaxOutputTokens({ id: "unknown/model" }, 1_000)).toBe(1_000);
   });
 });
@@ -198,9 +198,9 @@ describe("createModel", () => {
     await generateText({
       model: createModel(env, { id: "deepseek/deepseek-v4.1-flash-fast" }, SESSION),
       prompt: "Hi",
-      maxOutputTokens: ADMIN_GENERATION_LIMITS.maxOutputTokens,
+      maxOutputTokens: 500_000,
     });
-    expect(requests[0]?.body.max_tokens).toBe(262_144);
+    expect(requests[0]?.body.max_tokens).toBe(384_000);
   });
 
   it("executes multi-step tool calling, carrying reasoning_content, the session id, and usage on every step", async () => {
