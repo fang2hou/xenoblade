@@ -42,7 +42,7 @@ Mentions in text channels open auto-followed discussion threads gated by a deter
 
 ### `3` Web Search, Page Reading, Vision, and MCP
 
-First-party tools provide Brave web search and answers, SSRF-gated web page summarization, image understanding, and read-only remote MCP servers with per-server and per-tool allowlists. Every chat and vision model runs on the Command Code Provider API with per-role fallback chains, a keyed per-conversation session id, and model output token clamping; voice transcription runs on OpenRouter.
+First-party tools provide Brave web search and answers, SSRF-gated web page summarization, image understanding, and read-only remote MCP servers with per-server and per-tool allowlists. Every chat and vision call runs DeepSeek V4.1 Flash on the Command Code Provider API, falling back to its fast lane, a keyed per-conversation session id, and model output token clamping; voice transcription runs on OpenRouter.
 
 ### `4` Scoped Memory, Bot Soul, and Opt-In DMs
 

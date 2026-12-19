@@ -24,6 +24,8 @@ export type ModelRole = "generation" | "summarization" | "vision" | "transcripti
 export const COMMANDCODE_BASE_URL = "https://api.commandcode.ai/provider/v1";
 
 const PRIMARY_MODEL = "deepseek/deepseek-v4.1-flash";
+/** The same model on Command Code's faster serving lane: the fallback of every chat and vision role. */
+const FAST_MODEL = "deepseek/deepseek-v4.1-flash-fast";
 
 /**
  * Default model chains. Every chat and vision role runs on the Command Code
@@ -34,13 +36,15 @@ const PRIMARY_MODEL = "deepseek/deepseek-v4.1-flash";
 const DEFAULT_CHAINS: Record<ModelRole, ModelConfig[]> = {
   generation: [
     { id: PRIMARY_MODEL, temperature: 0.7, thinking: "low", vision: true },
-    { id: "deepseek/deepseek-v4-pro", thinking: "low" },
-    { id: "moonshotai/Kimi-K3.1-Pro", vision: true },
+    { id: FAST_MODEL, temperature: 0.7, thinking: "low", vision: true },
   ],
-  summarization: [{ id: PRIMARY_MODEL, thinking: "low" }, { id: "z-ai/glm-5.3-flash" }],
+  summarization: [
+    { id: PRIMARY_MODEL, thinking: "low" },
+    { id: FAST_MODEL, thinking: "low" },
+  ],
   vision: [
-    { id: "xiaomi/mimo-v2.6-flash", vision: true },
     { id: PRIMARY_MODEL, vision: true },
+    { id: FAST_MODEL, vision: true },
   ],
   // OpenRouter `/audio/transcriptions` (ADR-019 amendment 2026-12-19). One
   // model: the transcription key is restricted to it, so there is no fallback.
@@ -65,17 +69,14 @@ export const ADMIN_GENERATION_LIMITS = {
 
 /**
  * Per-model output token ceilings of the chain models. Command Code's
- * `/models` publishes no output limit, so these are the upstream vendors'
- * published ceilings, rounded down where vendors disagree. Used to clamp
- * requested `maxOutputTokens` so a fallback with a lower ceiling (e.g. an
- * admin turn requesting 327,680 on `deepseek-v4-pro`) never receives a 400.
+ * `/models` publishes no output limit: V4.1 Flash carries DeepSeek's published
+ * 384K, and the fast lane, whose limit is unpublished, the lower 262,144 other
+ * DeepSeek V4.1 lanes serve. Used to clamp requested `maxOutputTokens` so an
+ * admin turn (327,680) falling back to the fast lane never receives a 400.
  */
 export const MODEL_MAX_OUTPUT_TOKENS: Readonly<Record<string, number>> = {
   "deepseek/deepseek-v4.1-flash": 384_000,
-  "deepseek/deepseek-v4-pro": 262_144,
-  "moonshotai/Kimi-K3.1-Pro": 262_144,
-  "z-ai/glm-5.3-flash": 131_072,
-  "xiaomi/mimo-v2.6-flash": 131_072,
+  "deepseek/deepseek-v4.1-flash-fast": 262_144,
 };
 
 /** Known hard output token ceiling for a model, or undefined when unknown. */

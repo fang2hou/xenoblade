@@ -60,26 +60,34 @@ function captureRequests(): Captured[] {
 }
 
 describe("getModelChain", () => {
-  it("runs generation on DeepSeek V4.1 Flash, then V4 Pro, then Kimi K3.1 Pro", () => {
+  it("runs generation on DeepSeek V4.1 Flash, then its fast lane, both seeing images", () => {
     expect(getModelChain(env, "generation")).toEqual([
       { id: "deepseek/deepseek-v4.1-flash", temperature: 0.7, thinking: "low", vision: true },
-      { id: "deepseek/deepseek-v4-pro", thinking: "low" },
-      { id: "moonshotai/Kimi-K3.1-Pro", vision: true },
+      { id: "deepseek/deepseek-v4.1-flash-fast", temperature: 0.7, thinking: "low", vision: true },
     ]);
   });
 
-  it("runs summarization on DeepSeek V4.1 Flash with a different-vendor fallback", () => {
+  it("runs summarization on DeepSeek V4.1 Flash, then its fast lane", () => {
     expect(getModelChain(env, "summarization")).toEqual([
       { id: "deepseek/deepseek-v4.1-flash", thinking: "low" },
-      { id: "z-ai/glm-5.3-flash" },
+      { id: "deepseek/deepseek-v4.1-flash-fast", thinking: "low" },
     ]);
   });
 
-  it("runs vision on MiMo V2.6 Flash, then DeepSeek V4.1 Flash", () => {
+  it("runs vision on DeepSeek V4.1 Flash, then its fast lane", () => {
     expect(getModelChain(env, "vision")).toEqual([
-      { id: "xiaomi/mimo-v2.6-flash", vision: true },
       { id: "deepseek/deepseek-v4.1-flash", vision: true },
+      { id: "deepseek/deepseek-v4.1-flash-fast", vision: true },
     ]);
+  });
+
+  it("keeps every chat and vision role on DeepSeek V4.1 Flash, with no other model to fall to", () => {
+    for (const role of ["generation", "summarization", "vision"] as const) {
+      expect(getModelChain(env, role).map((config) => config.id)).toEqual([
+        "deepseek/deepseek-v4.1-flash",
+        "deepseek/deepseek-v4.1-flash-fast",
+      ]);
+    }
   });
 
   it("caps every chat and vision chain model with a known output ceiling", () => {
@@ -103,9 +111,9 @@ describe("getModelChain", () => {
   });
 
   it("clamps requested maxOutputTokens to known per-model hard ceilings", () => {
-    const pro = { id: "deepseek/deepseek-v4-pro" };
-    expect(resolveMaxOutputTokens(pro, ADMIN_GENERATION_LIMITS.maxOutputTokens)).toBe(262_144);
-    expect(resolveMaxOutputTokens(pro, GENERATION_LIMITS.maxOutputTokens)).toBe(163_840);
+    const fast = { id: "deepseek/deepseek-v4.1-flash-fast" };
+    expect(resolveMaxOutputTokens(fast, ADMIN_GENERATION_LIMITS.maxOutputTokens)).toBe(262_144);
+    expect(resolveMaxOutputTokens(fast, GENERATION_LIMITS.maxOutputTokens)).toBe(163_840);
     expect(
       resolveMaxOutputTokens(
         { id: "deepseek/deepseek-v4.1-flash" },
@@ -113,8 +121,8 @@ describe("getModelChain", () => {
       ),
     ).toBe(327_680);
     // An explicit per-model override is respected unless it exceeds the ceiling.
-    expect(resolveMaxOutputTokens({ ...pro, maxOutputTokens: 4_096 }, 327_680)).toBe(4_096);
-    expect(resolveMaxOutputTokens({ ...pro, maxOutputTokens: 500_000 }, 327_680)).toBe(262_144);
+    expect(resolveMaxOutputTokens({ ...fast, maxOutputTokens: 4_096 }, 327_680)).toBe(4_096);
+    expect(resolveMaxOutputTokens({ ...fast, maxOutputTokens: 500_000 }, 327_680)).toBe(262_144);
     expect(resolveMaxOutputTokens({ id: "unknown/model" }, 1_000)).toBe(1_000);
   });
 });
@@ -178,7 +186,7 @@ describe("createModel", () => {
       prompt: "Hi",
     });
     await generateText({
-      model: createModel(env, { id: "z-ai/glm-5.3-flash" }, SESSION),
+      model: createModel(env, { id: "deepseek/deepseek-v4.1-flash-fast" }, SESSION),
       prompt: "Hi",
     });
     expect(requests[0]?.body.reasoning_effort).toBe("low");
@@ -188,7 +196,7 @@ describe("createModel", () => {
   it("clamps max_tokens in the wire body to the model's ceiling", async () => {
     const requests = captureRequests();
     await generateText({
-      model: createModel(env, { id: "deepseek/deepseek-v4-pro" }, SESSION),
+      model: createModel(env, { id: "deepseek/deepseek-v4.1-flash-fast" }, SESSION),
       prompt: "Hi",
       maxOutputTokens: ADMIN_GENERATION_LIMITS.maxOutputTokens,
     });

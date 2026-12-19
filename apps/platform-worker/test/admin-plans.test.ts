@@ -519,7 +519,7 @@ describe("admin generation isolation, read-proxy continuation & budget accountin
     expect(normalCall?.timeout as number).toBeLessThanOrEqual(GENERATION_LIMITS.timeout.totalMs);
   });
 
-  it("clamps admin maxOutputTokens on the DeepSeek V4 Pro fallback whose ceiling is 262,144", async () => {
+  it("clamps admin maxOutputTokens on the DeepSeek V4.1 Flash Fast fallback whose ceiling is 262,144", async () => {
     const db = createTestD1();
     const env = makeEnv(db);
     vi.mocked(generateText)

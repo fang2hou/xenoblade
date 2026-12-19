@@ -183,7 +183,7 @@ describe("generate model options", () => {
     expect(options).not.toHaveProperty("temperature");
   });
 
-  it("falls back on the default chain and sends a text-only fallback no native images", async () => {
+  it("falls back to the fast lane on the default chain and still sends it native images", async () => {
     const env = defaultChainEnv();
     vi.mocked(generateText)
       .mockRejectedValueOnce(new Error("primary transient failure"))
@@ -210,17 +210,17 @@ describe("generate model options", () => {
 
     expect(result).toMatchObject({
       status: "completed",
-      usage: { model: "deepseek/deepseek-v4-pro", cacheReadTokens: 10 },
+      usage: { model: "deepseek/deepseek-v4.1-flash-fast", cacheReadTokens: 10 },
     });
-    // The vision primary gets the image natively; DeepSeek V4 Pro reads text only.
+    // Both DeepSeek lanes read images, so the fallback gets the image inline too.
     expect(hasImage(0)).toBe(true);
-    expect(hasImage(1)).toBe(false);
+    expect(hasImage(1)).toBe(true);
 
     const row = await env.DB.prepare("SELECT model, cache_read_tokens FROM interactions").first<{
       model: string;
       cache_read_tokens: number;
     }>();
-    expect(row).toEqual({ model: "deepseek/deepseek-v4-pro", cache_read_tokens: 10 });
+    expect(row).toEqual({ model: "deepseek/deepseek-v4.1-flash-fast", cache_read_tokens: 10 });
   });
 
   it("counts the tokens of a failed attempt and of the fallback in the reported usage", async () => {
@@ -243,7 +243,7 @@ describe("generate model options", () => {
 
     expect(result).toMatchObject({
       status: "completed",
-      usage: { model: "deepseek/deepseek-v4-pro", inputTokens: 115, outputTokens: 27 },
+      usage: { model: "deepseek/deepseek-v4.1-flash-fast", inputTokens: 115, outputTokens: 27 },
     });
   });
 
