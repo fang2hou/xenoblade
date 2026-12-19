@@ -519,7 +519,7 @@ describe("admin generation isolation, read-proxy continuation & budget accountin
     expect(normalCall?.timeout as number).toBeLessThanOrEqual(GENERATION_LIMITS.timeout.totalMs);
   });
 
-  it("clamps admin maxOutputTokens on the DeepSeek V4.1 Flash Fast fallback whose ceiling is 262,144", async () => {
+  it("keeps the full admin maxOutputTokens on the DeepSeek V4.1 Flash Fast fallback, whose ceiling matches the primary", async () => {
     const db = createTestD1();
     const env = makeEnv(db);
     vi.mocked(generateText)
@@ -534,7 +534,7 @@ describe("admin generation isolation, read-proxy continuation & budget accountin
     const res = await generate(env, adminRequest({ messageId: "m-admin-fallback-clamp" }));
     expect(res.status).toBe("completed");
     expect(vi.mocked(generateText).mock.calls[0]?.[0]?.maxOutputTokens).toBe(327_680);
-    expect(vi.mocked(generateText).mock.calls[1]?.[0]?.maxOutputTokens).toBe(262_144);
+    expect(vi.mocked(generateText).mock.calls[1]?.[0]?.maxOutputTokens).toBe(327_680);
   });
 
   it("allows a slow 65s single-step admin_plan_batch generation to succeed on primary without tripping a 45s step timeout", async () => {
