@@ -31,7 +31,7 @@ Do not substitute tools without explicit approval (see the guidelines repository
 **First Worker run** — secrets and local D1:
 
 ```bash
-cp .dev.vars.example apps/platform-worker/.dev.vars   # INTERNAL_API_TOKEN, HYPER_API_KEY and/or OPENROUTER_API_KEY (+ optional Brave keys)
+cp .dev.vars.example apps/platform-worker/.dev.vars   # INTERNAL_API_TOKEN, COMMANDCODE_API_KEY, SESSION_ID_KEY (+ optional OPENROUTER_TRANSCRIPTION_KEY, Brave keys)
 pnpm --filter @xenoblade/platform-worker db:migrate:local
 pnpm --filter @xenoblade/platform-worker types
 ```
@@ -71,7 +71,7 @@ mise run test -- {{filter}} # run a single test file or case, e.g. mise run test
 - `apps/platform-worker/` — Cloudflare Worker: routes, generation pipeline, tools, D1 access
 - `apps/discord-runtime/` — self-hosted discord.js gateway: triggers, auto-started threads, question cards, staged status, DM control plane
 - `packages/contracts/` — wire types shared by both apps
-- `packages/ai/` — model chains, Charm Hyper / OpenRouter providers, system prompt composition
+- `packages/ai/` — model chains on the Command Code provider (OpenRouter for speech-to-text), session ids, system prompt composition
 - `docs/adr/` — architecture decision records
 - `scripts/`, `deploy/` — local deploy tooling; docker-compose for the gateway host
 
@@ -112,7 +112,7 @@ It runs the same checks locally (and via `prek.toml`) that CI runs (`ci.yml`: `m
 Production deploys run in CI (`deploy.yml`) on `push` to `main` (merges to `main` are gated by `ci.yml`, `pr-title.yml`, and the default-branch ruleset) or via manual `workflow_dispatch`. Order matters:
 
 1. **D1 remote migration first** — CI applies `wrangler d1 migrations apply xenoblade --remote` before the Worker deploy; locally, run `pnpm --filter @xenoblade/platform-worker db:migrate` first.
-2. **Worker secrets** (once, via `wrangler secret put`): `INTERNAL_API_TOKEN`, `HYPER_API_KEY` (routes DeepSeek via Charm Hyper when set) and/or `OPENROUTER_API_KEY`; optional: `BRAVE_SEARCH_API_KEY`, `BRAVE_ANSWER_API_KEY`, `GITHUB_MCP_TOKEN`, `ARTIFICIAL_ANALYSIS_API_KEY`, `ADMIN_GUILD_ID`, `ADMIN_OWNER_USER_ID` (CI syncs `HYPER_API_KEY` and `ADMIN_*` when set in GitHub Secrets). Discord credentials do **not** belong on the Worker.
+2. **Worker secrets** (once, via `wrangler secret put`): `INTERNAL_API_TOKEN`, `COMMANDCODE_API_KEY`, `SESSION_ID_KEY` (random, e.g. `openssl rand -base64 32`); optional: `OPENROUTER_TRANSCRIPTION_KEY`, `BRAVE_SEARCH_API_KEY`, `BRAVE_ANSWER_API_KEY`, `GITHUB_MCP_TOKEN`, `ARTIFICIAL_ANALYSIS_API_KEY`, `ADMIN_GUILD_ID`, `ADMIN_OWNER_USER_ID` (CI syncs `HYPER_API_KEY` and `ADMIN_*` when set in GitHub Secrets). Discord credentials do **not** belong on the Worker.
 3. **Worker deploy** — `wrangler deploy` with `CLOUDFLARE_API_TOKEN`, then health verification (`/internal/v1/health` must return `status: "ok"`).
 4. **Runtime deploy** — bundle with `mise run build`, build the `linux/arm64` image, push to the self-hosted registry, SSH: `docker compose pull && down && up -d` (SIGTERM closes the Gateway socket gracefully first — Discord allows only one Gateway session per token), then `/health` poll on `:8397`.
 5. **Gateway host setup (`deploy/docker-compose.yml`)** — kept in `$GATEWAY_DEPLOY_PATH` on the host alongside a `0600` `.env` containing `DISCORD_BOT_TOKEN`, `DISCORD_APPLICATION_ID`, `WORKER_URL`, `INTERNAL_API_TOKEN`, and optionally `ADMIN_GUILD_ID` + `ADMIN_OWNER_USER_ID`. Log in once via `docker login $DOCKER_REGISTRY_URL`. The compose service binds `:8397` to `127.0.0.1` only (no inbound internet exposure) and probes `/health` with Node's built-in `fetch` because `node:24-slim` ships without `curl` or `wget`.

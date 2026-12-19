@@ -2,21 +2,23 @@ import { afterEach, describe, it, expect, vi } from "vitest";
 import { generateText, isStepCount, jsonSchema, tool } from "ai";
 import {
   ADMIN_GENERATION_LIMITS,
+  COMMANDCODE_BASE_URL,
   GENERATION_LIMITS,
+  MissingSessionIdError,
+  SESSION_ID_HEADER,
+  composeSystemPrompt,
+  conversationSessionId,
+  createModel,
+  getModelChain,
   getModelMaxOutputTokens,
   resolveMaxOutputTokens,
-  composeSystemPrompt,
-  getModelChain,
-  createModel,
-  resolveModelRef,
-  HYPER_BASE_URL,
   setModelChainsForTest,
   type AiEnv,
+  type SessionId,
 } from "../src/index";
 
-const baseEnv: AiEnv = { OPENROUTER_API_KEY: "test-key" };
-const hyperOnlyEnv: AiEnv = { HYPER_API_KEY: "test-hyper-key" };
-const dualEnv: AiEnv = { HYPER_API_KEY: "test-hyper-key", OPENROUTER_API_KEY: "test-or-key" };
+const env: AiEnv = { COMMANDCODE_API_KEY: "test-key", SESSION_ID_KEY: "test-session-key" };
+const SESSION = `xb_${"A".repeat(22)}` as SessionId;
 
 afterEach(() => {
   setModelChainsForTest(undefined);
@@ -24,102 +26,75 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+interface Captured {
+  url: string;
+  headers: Headers;
+  body: Record<string, unknown>;
+}
+
+/** Stub global fetch with a one-step Chat Completions reply, recording every request. */
+function captureRequests(): Captured[] {
+  const requests: Captured[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      requests.push({
+        url,
+        headers: new Headers(init?.headers),
+        body: JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>,
+      });
+      return Response.json({
+        id: "chatcmpl-1",
+        object: "chat.completion",
+        created: 1_795_610_002,
+        model: "m",
+        choices: [
+          { index: 0, message: { role: "assistant", content: "OK" }, finish_reason: "stop" },
+        ],
+        usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+      });
+    }),
+  );
+  return requests;
+}
+
 describe("getModelChain", () => {
-  it("returns the default generation chain (DeepSeek V4.1 Flash → V4 Flash)", () => {
-    const chain = getModelChain(baseEnv, "generation");
-    expect(chain).toEqual([
-      { id: "deepseek/deepseek-v4.1-flash-1017", temperature: 0.7 },
-      {
-        id: "deepseek/deepseek-v4-flash-0731",
-        providers: ["DeepSeek", "NovitaAI", "SiliconFlow"],
-      },
+  it("runs generation on DeepSeek V4.1 Flash, then V4 Pro, then Kimi K3.1 Pro", () => {
+    expect(getModelChain(env, "generation")).toEqual([
+      { id: "deepseek/deepseek-v4.1-flash", temperature: 0.7, thinking: "low", vision: true },
+      { id: "deepseek/deepseek-v4-pro", thinking: "low" },
+      { id: "moonshotai/Kimi-K3.1-Pro", vision: true },
     ]);
   });
 
-  it("returns the default summarization chain, led by the same model without a temperature", () => {
-    const chain = getModelChain(baseEnv, "summarization");
-    expect(chain).toEqual([
-      { id: "deepseek/deepseek-v4.1-flash-1017" },
-      {
-        id: "deepseek/deepseek-v4-flash-0731",
-        providers: ["DeepSeek", "NovitaAI", "SiliconFlow"],
-      },
+  it("runs summarization on DeepSeek V4.1 Flash with a different-vendor fallback", () => {
+    expect(getModelChain(env, "summarization")).toEqual([
+      { id: "deepseek/deepseek-v4.1-flash", thinking: "low" },
+      { id: "z-ai/glm-5.3-flash" },
     ]);
   });
 
-  it("vision chain has MiMo with Xiaomi provider", () => {
-    const chain = getModelChain(baseEnv, "vision");
-    expect(chain[0]?.id).toBe("xiaomi/mimo-v2.5");
-    expect(chain[0]?.providers).toEqual(["Xiaomi", "NovitaAI"]);
+  it("runs vision on MiMo V2.6 Flash, then DeepSeek V4.1 Flash", () => {
+    expect(getModelChain(env, "vision")).toEqual([
+      { id: "xiaomi/mimo-v2.6-flash", vision: true },
+      { id: "deepseek/deepseek-v4.1-flash", vision: true },
+    ]);
+  });
+
+  it("caps every chat and vision chain model with a known output ceiling", () => {
+    for (const role of ["generation", "summarization", "vision"] as const) {
+      for (const config of getModelChain(env, role)) {
+        expect(getModelMaxOutputTokens(config), config.id).toBeTypeOf("number");
+      }
+    }
   });
 
   it("pins chains through the test seam, leaving other roles on the defaults", () => {
     setModelChainsForTest({ generation: [{ id: "custom/model" }] });
-    expect(getModelChain(baseEnv, "generation")[0]?.id).toBe("custom/model");
+    expect(getModelChain(env, "generation")[0]?.id).toBe("custom/model");
     setModelChainsForTest(undefined);
-    expect(getModelChain(baseEnv, "generation")[0]?.id).not.toBe("custom/model");
-  });
-
-  it("routes generation and summarization through Charm Hyper when HYPER_API_KEY is set", () => {
-    expect(getModelChain(hyperOnlyEnv, "generation")).toEqual([
-      {
-        id: "deepseek-v4.1-flash-1017-economy",
-        provider: "hyper",
-        temperature: 0.7,
-        thinking: "low",
-        vision: true,
-      },
-      {
-        id: "deepseek-v4.1-flash-1017",
-        provider: "hyper",
-        thinking: "low",
-        vision: true,
-      },
-    ]);
-    expect(getModelChain(hyperOnlyEnv, "summarization")).toEqual([
-      { id: "deepseek-v4.1-flash-1017-economy", provider: "hyper", thinking: "low" },
-      { id: "deepseek-v4.1-flash-1017", provider: "hyper", thinking: "low" },
-    ]);
-    expect(getModelChain(hyperOnlyEnv, "vision")).toEqual([
-      { id: "deepseek-v4.1-flash-1017-economy", provider: "hyper", vision: true },
-    ]);
-  });
-
-  it("appends OpenRouter fallback and keeps MiMo vision when both HYPER_API_KEY and OPENROUTER_API_KEY are set", () => {
-    expect(getModelChain(dualEnv, "generation")).toEqual([
-      {
-        id: "deepseek-v4.1-flash-1017-economy",
-        provider: "hyper",
-        temperature: 0.7,
-        thinking: "low",
-        vision: true,
-      },
-      {
-        id: "deepseek-v4.1-flash-1017",
-        provider: "hyper",
-        thinking: "low",
-        vision: true,
-      },
-      {
-        id: "deepseek/deepseek-v4.1-flash-1017",
-        provider: "openrouter",
-        temperature: 0.7,
-        vision: true,
-      },
-    ]);
-    expect(getModelChain(dualEnv, "summarization")).toEqual([
-      { id: "deepseek-v4.1-flash-1017-economy", provider: "hyper", thinking: "low" },
-      { id: "deepseek-v4.1-flash-1017", provider: "hyper", thinking: "low" },
-      { id: "deepseek/deepseek-v4.1-flash-1017", provider: "openrouter" },
-    ]);
-    expect(getModelChain(dualEnv, "vision")).toEqual([
-      { id: "xiaomi/mimo-v2.5", providers: ["Xiaomi", "NovitaAI"] },
-    ]);
-  });
-
-  it("treats blank HYPER_API_KEY as unset and stays on OpenRouter defaults", () => {
-    const blankHyper: AiEnv = { HYPER_API_KEY: "   ", OPENROUTER_API_KEY: "test-key" };
-    expect(getModelChain(blankHyper, "generation")).toEqual(getModelChain(baseEnv, "generation"));
+    expect(getModelChain(env, "generation")[0]?.id).not.toBe("custom/model");
   });
 
   it("allocates generous output token limits for thinking models on normal and admin turns", () => {
@@ -128,91 +103,114 @@ describe("getModelChain", () => {
   });
 
   it("clamps requested maxOutputTokens to known per-model hard ceilings", () => {
-    // Charm Hyper fallback deepseek-v4.1-flash-1017 caps at 262,144 (< admin 327,680).
-    expect(getModelMaxOutputTokens({ id: "deepseek-v4.1-flash-1017", provider: "hyper" })).toBe(
-      262_144,
+    const pro = { id: "deepseek/deepseek-v4-pro" };
+    expect(resolveMaxOutputTokens(pro, ADMIN_GENERATION_LIMITS.maxOutputTokens)).toBe(262_144);
+    expect(resolveMaxOutputTokens(pro, GENERATION_LIMITS.maxOutputTokens)).toBe(163_840);
+    expect(
+      resolveMaxOutputTokens(
+        { id: "deepseek/deepseek-v4.1-flash" },
+        ADMIN_GENERATION_LIMITS.maxOutputTokens,
+      ),
+    ).toBe(327_680);
+    // An explicit per-model override is respected unless it exceeds the ceiling.
+    expect(resolveMaxOutputTokens({ ...pro, maxOutputTokens: 4_096 }, 327_680)).toBe(4_096);
+    expect(resolveMaxOutputTokens({ ...pro, maxOutputTokens: 500_000 }, 327_680)).toBe(262_144);
+    expect(resolveMaxOutputTokens({ id: "unknown/model" }, 1_000)).toBe(1_000);
+  });
+});
+
+describe("conversationSessionId", () => {
+  it("is stable per container, distinct across containers and keys, and hides the container key", () => {
+    const a = conversationSessionId(env, "discord:111:222:333");
+    expect(a).toMatch(/^xb_[A-Za-z0-9_-]{22}$/);
+    expect(conversationSessionId(env, "discord:111:222:333")).toBe(a);
+    expect(conversationSessionId(env, "discord:111:222:334")).not.toBe(a);
+    expect(
+      conversationSessionId({ SESSION_ID_KEY: "another-key" }, "discord:111:222:333"),
+    ).not.toBe(a);
+    for (const part of ["111", "222", "333", "discord"]) expect(a).not.toContain(part);
+  });
+
+  it("refuses to derive an id without SESSION_ID_KEY", () => {
+    expect(() => conversationSessionId({}, "discord:1:2")).toThrow(/SESSION_ID_KEY/);
+    expect(() => conversationSessionId({ SESSION_ID_KEY: "  " }, "discord:1:2")).toThrow(
+      /SESSION_ID_KEY/,
     );
-    expect(
-      resolveMaxOutputTokens(
-        { id: "deepseek-v4.1-flash-1017", provider: "hyper" },
-        ADMIN_GENERATION_LIMITS.maxOutputTokens,
-      ),
-    ).toBe(262_144);
-    expect(
-      resolveMaxOutputTokens(
-        { id: "deepseek-v4.1-flash-1017", provider: "hyper" },
-        GENERATION_LIMITS.maxOutputTokens,
-      ),
-    ).toBe(163_840);
-    // Economy primary supports 384,000, so 327,680 passes unclamped.
-    expect(
-      resolveMaxOutputTokens(
-        { id: "deepseek-v4.1-flash-1017-economy", provider: "hyper" },
-        ADMIN_GENERATION_LIMITS.maxOutputTokens,
-      ),
-    ).toBe(327_680);
-    // OpenRouter primary supports 393,216, so 327,680 passes unclamped.
-    expect(
-      resolveMaxOutputTokens(
-        { id: "deepseek/deepseek-v4.1-flash-1017", provider: "openrouter" },
-        ADMIN_GENERATION_LIMITS.maxOutputTokens,
-      ),
-    ).toBe(327_680);
-    // Explicit per-model override is respected unless it exceeds the model ceiling.
-    expect(
-      resolveMaxOutputTokens(
-        { id: "deepseek-v4.1-flash-1017", provider: "hyper", maxOutputTokens: 4_096 },
-        ADMIN_GENERATION_LIMITS.maxOutputTokens,
-      ),
-    ).toBe(4_096);
-    expect(
-      resolveMaxOutputTokens(
-        { id: "deepseek-v4.1-flash-1017", provider: "hyper", maxOutputTokens: 500_000 },
-        ADMIN_GENERATION_LIMITS.maxOutputTokens,
-      ),
-    ).toBe(262_144);
   });
 });
 
 describe("createModel", () => {
-  it("throws when OPENROUTER_API_KEY is missing", () => {
-    expect(() => createModel({}, { id: "test/model" })).toThrow(/OPENROUTER_API_KEY/);
+  it("throws when COMMANDCODE_API_KEY is missing", () => {
+    expect(() => createModel({}, { id: "test/model" }, SESSION)).toThrow(/COMMANDCODE_API_KEY/);
   });
 
-  it("throws when HYPER_API_KEY is missing for a Charm Hyper model", () => {
-    expect(() =>
-      createModel(baseEnv, { id: "deepseek-v4.1-flash-1017-economy", provider: "hyper" }),
-    ).toThrow(/HYPER_API_KEY/);
-  });
-
-  it("succeeds for a basic OpenRouter config and a Charm Hyper config", () => {
-    expect(() => createModel(baseEnv, { id: "deepseek/deepseek-v4.1-flash-1017" })).not.toThrow();
-    const hyperModel = createModel(hyperOnlyEnv, {
-      id: "deepseek-v4.1-flash-1017-economy",
-      provider: "hyper",
+  it("sends every request to the Command Code Provider API with the key and the session id", async () => {
+    const requests = captureRequests();
+    await generateText({
+      model: createModel(env, { id: "deepseek/deepseek-v4.1-flash" }, SESSION),
+      prompt: "Hi",
     });
-    expect(hyperModel).toMatchObject({
-      modelId: "deepseek-v4.1-flash-1017-economy",
-      provider: "hyper.chat",
-    });
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.url).toBe(`${COMMANDCODE_BASE_URL}/chat/completions`);
+    expect(requests[0]?.headers.get("authorization")).toBe("Bearer test-key");
+    expect(requests[0]?.headers.get(SESSION_ID_HEADER)).toBe(SESSION);
+    expect(requests[0]?.body.model).toBe("deepseek/deepseek-v4.1-flash");
+    expect(requests[0]?.body).not.toHaveProperty("session_id");
   });
 
-  it("executes multi-step tool calling against Charm Hyper, preserving reasoning_content, reasoning_effort, and usage.cost.usd compatibility", async () => {
-    const requests: Array<{ url: string; auth: string | null; body: Record<string, unknown> }> = [];
-    const fetchMock = vi.fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>(
-      async (input, init) => {
-        const url =
-          typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-        const headers = new Headers(init?.headers);
-        const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
-        requests.push({ url, auth: headers.get("authorization"), body });
+  it("fails closed before any request when the session id is malformed", async () => {
+    const requests = captureRequests();
+    const model = createModel(
+      env,
+      { id: "deepseek/deepseek-v4.1-flash" },
+      "discord:111:222" as SessionId,
+    );
+    await expect(generateText({ model, prompt: "Hi", maxRetries: 0 })).rejects.toThrow(
+      MissingSessionIdError,
+    );
+    expect(requests).toHaveLength(0);
+  });
 
+  it("sends reasoning_effort only for a model that sets thinking", async () => {
+    const requests = captureRequests();
+    await generateText({
+      model: createModel(env, { id: "deepseek/deepseek-v4.1-flash", thinking: "low" }, SESSION),
+      prompt: "Hi",
+    });
+    await generateText({
+      model: createModel(env, { id: "z-ai/glm-5.3-flash" }, SESSION),
+      prompt: "Hi",
+    });
+    expect(requests[0]?.body.reasoning_effort).toBe("low");
+    expect(requests[1]?.body).not.toHaveProperty("reasoning_effort");
+  });
+
+  it("clamps max_tokens in the wire body to the model's ceiling", async () => {
+    const requests = captureRequests();
+    await generateText({
+      model: createModel(env, { id: "deepseek/deepseek-v4-pro" }, SESSION),
+      prompt: "Hi",
+      maxOutputTokens: ADMIN_GENERATION_LIMITS.maxOutputTokens,
+    });
+    expect(requests[0]?.body.max_tokens).toBe(262_144);
+  });
+
+  it("executes multi-step tool calling, carrying reasoning_content, the session id, and usage on every step", async () => {
+    const requests: Captured[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        requests.push({
+          url: String(input),
+          headers: new Headers(init?.headers),
+          body: JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>,
+        });
         if (requests.length === 1) {
           return Response.json({
             id: "chatcmpl-step-1",
             object: "chat.completion",
             created: 1_795_610_000,
-            model: "deepseek-v4.1-flash-1017-economy",
+            model: "deepseek/deepseek-v4.1-flash",
             choices: [
               {
                 index: 0,
@@ -237,24 +235,18 @@ describe("createModel", () => {
               total_tokens: 165,
               prompt_tokens_details: { cached_tokens: 80 },
               completion_tokens_details: { reasoning_tokens: 30 },
-              cost: { usd: 0.00012 },
             },
           });
         }
-
         return Response.json({
           id: "chatcmpl-step-2",
           object: "chat.completion",
           created: 1_795_610_001,
-          model: "deepseek-v4.1-flash-1017-economy",
+          model: "deepseek/deepseek-v4.1-flash",
           choices: [
             {
               index: 0,
-              message: {
-                role: "assistant",
-                content: "Pong from Charm Hyper.",
-                reasoning_content: "Tool returned pong.",
-              },
+              message: { role: "assistant", content: "Pong.", reasoning_content: "Got pong." },
               finish_reason: "stop",
             },
           ],
@@ -264,21 +256,13 @@ describe("createModel", () => {
             total_tokens: 205,
             prompt_tokens_details: { cached_tokens: 120 },
             completion_tokens_details: { reasoning_tokens: 10 },
-            cost: { usd: 0.00008 },
           },
         });
-      },
+      }),
     );
-    vi.stubGlobal("fetch", fetchMock);
-
-    const model = createModel(hyperOnlyEnv, {
-      id: "deepseek-v4.1-flash-1017-economy",
-      provider: "hyper",
-      thinking: "low",
-    });
 
     const result = await generateText({
-      model,
+      model: createModel(env, { id: "deepseek/deepseek-v4.1-flash", thinking: "low" }, SESSION),
       prompt: "Say ping via tool",
       tools: {
         echo_tool: tool({
@@ -292,168 +276,22 @@ describe("createModel", () => {
         }),
       },
       stopWhen: isStepCount(4),
-      maxOutputTokens: 163_840,
     });
 
-    expect(result.text).toBe("Pong from Charm Hyper.");
+    expect(result.text).toBe("Pong.");
     expect(requests).toHaveLength(2);
-    expect(requests[0]?.url).toBe(`${HYPER_BASE_URL}/chat/completions`);
-    expect(requests[0]?.auth).toBe("Bearer test-hyper-key");
-    expect(requests[0]?.body.reasoning_effort).toBe("low");
-    expect(requests[0]?.body.max_tokens).toBe(163_840);
-
-    // Step 2 must carry the assistant's prior reasoning_content alongside tool_calls.
+    for (const request of requests) {
+      expect(request.headers.get(SESSION_ID_HEADER)).toBe(SESSION);
+      expect(request.body.reasoning_effort).toBe("low");
+    }
     const step2Messages = requests[1]?.body.messages as Array<Record<string, unknown>>;
-    const assistantMsg = step2Messages.find((m) => m.role === "assistant");
-    expect(assistantMsg).toMatchObject({
-      role: "assistant",
+    expect(step2Messages.find((m) => m.role === "assistant")).toMatchObject({
       reasoning_content: "Let me call echo_tool first.",
     });
-    expect(Array.isArray(assistantMsg?.tool_calls)).toBe(true);
-
-    // Usage & cache metrics parsed cleanly despite Charm Hyper's object-shaped usage.cost.
     expect(result.totalUsage.inputTokens).toBe(300);
     expect(result.totalUsage.outputTokens).toBe(70);
     expect(result.totalUsage.inputTokenDetails.cacheReadTokens).toBe(200);
     expect(result.totalUsage.outputTokenDetails.reasoningTokens).toBe(40);
-  });
-
-  it("clamps max_tokens in the wire request body for Charm Hyper models with lower ceilings", async () => {
-    const bodies: Array<Record<string, unknown>> = [];
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
-        bodies.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
-        return Response.json({
-          id: "chatcmpl-clamped",
-          object: "chat.completion",
-          created: 1_795_610_002,
-          model: "deepseek-v4.1-flash-1017",
-          choices: [
-            {
-              index: 0,
-              message: { role: "assistant", content: "OK" },
-              finish_reason: "stop",
-            },
-          ],
-          usage: { prompt_tokens: 10, completion_tokens: 2, total_tokens: 12 },
-        });
-      }),
-    );
-
-    const model = createModel(hyperOnlyEnv, {
-      id: "deepseek-v4.1-flash-1017",
-      provider: "hyper",
-      thinking: "low",
-    });
-
-    await generateText({
-      model,
-      prompt: "Hi",
-      maxOutputTokens: ADMIN_GENERATION_LIMITS.maxOutputTokens,
-    });
-
-    expect(bodies[0]?.max_tokens).toBe(262_144);
-    expect(bodies[0]?.reasoning_effort).toBe("low");
-  });
-});
-
-async function captureBody(model: ReturnType<typeof createModel>, maxOutputTokens: number) {
-  const bodies: Array<Record<string, unknown>> = [];
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
-      bodies.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
-      return Response.json({
-        id: "chatcmpl-1",
-        object: "chat.completion",
-        created: 1_795_610_002,
-        model: "m",
-        choices: [
-          { index: 0, message: { role: "assistant", content: "OK" }, finish_reason: "stop" },
-        ],
-        usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
-      });
-    }),
-  );
-  await generateText({ model, prompt: "Hi", maxOutputTokens });
-  return bodies[0] ?? {};
-}
-
-describe("model registry", () => {
-  it("splits a registry-style id into provider and model, and keeps the legacy shape", () => {
-    expect(resolveModelRef({ id: "hyper:deepseek-v4.1-flash-1017" })).toEqual({
-      provider: "hyper",
-      modelId: "deepseek-v4.1-flash-1017",
-    });
-    expect(resolveModelRef({ id: "openrouter:deepseek/deepseek-v4-flash-0731" })).toEqual({
-      provider: "openrouter",
-      modelId: "deepseek/deepseek-v4-flash-0731",
-    });
-    expect(resolveModelRef({ id: "deepseek-v4.1-flash-1017", provider: "hyper" })).toEqual({
-      provider: "hyper",
-      modelId: "deepseek-v4.1-flash-1017",
-    });
-    expect(resolveModelRef({ id: "openai/gpt-transcribe" })).toEqual({
-      provider: "openrouter",
-      modelId: "openai/gpt-transcribe",
-    });
-  });
-
-  it("clamps through the model table for registry-style ids too", () => {
-    expect(getModelMaxOutputTokens({ id: "hyper:deepseek-v4.1-flash-1017" })).toBe(262_144);
-  });
-
-  it("throws for a registry-style id whose provider key is missing", () => {
-    expect(() => createModel(baseEnv, { id: "hyper:deepseek-v4.1-flash-1017" })).toThrow(
-      /HYPER_API_KEY/,
-    );
-  });
-
-  it("sends the same Charm Hyper body for the legacy and the registry-style config", async () => {
-    const legacy = await captureBody(
-      createModel(hyperOnlyEnv, {
-        id: "deepseek-v4.1-flash-1017",
-        provider: "hyper",
-        thinking: "low",
-      }),
-      999_999,
-    );
-    const registry = await captureBody(
-      createModel(hyperOnlyEnv, { id: "hyper:deepseek-v4.1-flash-1017", thinking: "low" }),
-      999_999,
-    );
-    expect(registry).toEqual(legacy);
-    expect(legacy).toMatchObject({
-      model: "deepseek-v4.1-flash-1017",
-      reasoning_effort: "low",
-      max_tokens: 262_144,
-    });
-  });
-
-  it("sends OpenRouter session id, provider routing, and reasoning in the request body", async () => {
-    const body = await captureBody(
-      createModel(
-        baseEnv,
-        { id: "deepseek/deepseek-v4-flash-0731", providers: ["DeepSeek", "NovitaAI"], thinking: 3 },
-        "xenoblade:c1",
-      ),
-      1000,
-    );
-    expect(body).toMatchObject({
-      model: "deepseek/deepseek-v4-flash-0731",
-      session_id: "xenoblade:c1",
-      provider: { order: ["DeepSeek", "NovitaAI"], allow_fallbacks: true },
-      reasoning: { effort: 3 },
-      max_tokens: 1000,
-    });
-  });
-
-  it("adds no per-model options when a config asks for none", async () => {
-    const body = await captureBody(createModel(baseEnv, { id: "test/model" }), 1000);
-    expect(body).not.toHaveProperty("session_id");
-    expect(body).not.toHaveProperty("provider");
-    expect(body).not.toHaveProperty("reasoning");
   });
 });
 

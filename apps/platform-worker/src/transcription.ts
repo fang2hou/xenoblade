@@ -26,6 +26,7 @@ const FALLBACK_TOKENS_PER_SECOND = 12;
 
 const MAX_REDIRECTS = 3;
 
+/** The containers MAI-Transcribe reads (WAV, MP3, FLAC, Ogg-Opus); Discord voice messages are Ogg-Opus. */
 const FORMATS: Readonly<Record<string, string>> = {
   "audio/ogg": "ogg",
   "audio/opus": "ogg",
@@ -34,13 +35,8 @@ const FORMATS: Readonly<Record<string, string>> = {
   "audio/wav": "wav",
   "audio/x-wav": "wav",
   "audio/wave": "wav",
-  "audio/mp4": "m4a",
-  "audio/x-m4a": "m4a",
-  "audio/m4a": "m4a",
-  "audio/webm": "webm",
   "audio/flac": "flac",
   "audio/x-flac": "flac",
-  "audio/aac": "aac",
 };
 
 export type TranscriptFailure =
@@ -225,7 +221,7 @@ export async function transcribeAttachment(
   if (attachment.durationSecs !== undefined && attachment.durationSecs > MAX_AUDIO_SECONDS) {
     return { status: "failed", reason: "too_long" };
   }
-  if ((ctx.env.OPENROUTER_API_KEY ?? "").trim() === "") {
+  if ((ctx.env.OPENROUTER_TRANSCRIPTION_KEY ?? "").trim() === "") {
     return { status: "failed", reason: "unavailable" };
   }
 

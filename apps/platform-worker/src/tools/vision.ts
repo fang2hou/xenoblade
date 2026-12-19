@@ -1,14 +1,21 @@
 /**
- * Vision tool — lets text-only models (e.g. DeepSeek) "see" images by
- * delegating to a vision model (Xiaomi MiMo V2.5) on OpenRouter.
+ * Vision tool — lets text-only models "see" images by delegating to the
+ * vision chain (Xiaomi MiMo V2.6 Flash, then DeepSeek V4.1 Flash) on the
+ * Command Code Provider API.
  *
- * Primary model (Luna) sees images natively; this tool is still available
- * to it as an optional analytical aid. Fallback models (DeepSeek) rely on
- * this tool entirely for image understanding.
+ * The generation primary sees images natively; this tool is still available
+ * to it as an optional analytical aid. Text-only fallbacks rely on it
+ * entirely for image understanding.
  */
 import { generateText } from "ai";
 import type { ToolSet } from "ai";
-import { createModel, getModelChain, resolveMaxOutputTokens, runChain } from "@xenoblade/ai";
+import {
+  createModel,
+  getModelChain,
+  resolveMaxOutputTokens,
+  runChain,
+  type SessionId,
+} from "@xenoblade/ai";
 import { z } from "zod";
 
 import { defineTool } from "./define";
@@ -23,7 +30,7 @@ const VISION_MAX_OUTPUT_TOKENS = 20_480;
 /** Total budget for one image across the vision chain. */
 const VISION_DEADLINE_MS = 30_000;
 
-export function createVisionTool(env: Env): ToolSet {
+export function createVisionTool(env: Env, sessionId: SessionId): ToolSet {
   return {
     vision_describe: defineTool({
       name: "vision_describe",
@@ -53,7 +60,7 @@ export function createVisionTool(env: Env): ToolSet {
             deadlineError: () => new Error("vision deadline"),
             attempt: ({ config, remainingMs }) =>
               generateText({
-                model: createModel(env, config),
+                model: createModel(env, config, sessionId),
                 messages: [
                   {
                     role: "user",

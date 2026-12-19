@@ -16,6 +16,7 @@ import {
   putSummary,
 } from "../src/summaries";
 import { createTestD1 } from "./helpers/d1";
+import { TEST_SESSION_ID } from "./helpers/session";
 
 vi.mock("ai", async (importOriginal) => {
   const actual = await importOriginal<typeof import("ai")>();
@@ -92,7 +93,12 @@ const env = (db: D1Database) => {
     generation: [{ id: "test/primary" }],
     summarization: [{ id: "test/sum" }],
   });
-  return { DB: db, INTERNAL_API_TOKEN: "t", OPENROUTER_API_KEY: "k" } as Env;
+  return {
+    DB: db,
+    INTERNAL_API_TOKEN: "t",
+    COMMANDCODE_API_KEY: "k",
+    SESSION_ID_KEY: "test-session-key",
+  } as Env;
 };
 
 const rows = async (db: D1Database) =>
@@ -167,7 +173,7 @@ describe("foldConversationSummary", () => {
     const db = createTestD1();
     const { history, window } = conversation(SUMMARY_POLICY.minDisplaced - 1);
     modelSays("never");
-    await foldConversationSummary(env(db), request({ history }), window, 0, NOW);
+    await foldConversationSummary(env(db), request({ history }), TEST_SESSION_ID, window, 0, NOW);
     expect(generateText).not.toHaveBeenCalled();
     expect(await rows(db)).toBe(0);
   });
@@ -176,7 +182,7 @@ describe("foldConversationSummary", () => {
     const db = createTestD1();
     const { history, window } = conversation(20);
     modelSays("The user is planning a release.");
-    await foldConversationSummary(env(db), request({ history }), window, 0, NOW);
+    await foldConversationSummary(env(db), request({ history }), TEST_SESSION_ID, window, 0, NOW);
     expect(await getValidSummary(db, key, 0, NOW)).toMatchObject({
       summary: "The user is planning a release.",
       coversFromAt: NOW - 600 * MIN,
@@ -191,11 +197,18 @@ describe("foldConversationSummary", () => {
     const db = createTestD1();
     modelSays("first");
     const a = conversation(20);
-    await foldConversationSummary(env(db), request({ history: a.history }), a.window, 0, NOW);
+    await foldConversationSummary(
+      env(db),
+      request({ history: a.history }),
+      TEST_SESSION_ID,
+      a.window,
+      0,
+      NOW,
+    );
     modelSays("second");
     const more = Array.from({ length: 16 }, (_, i) => said(`n${i}`, 500 - i));
     const history = [...a.history.slice(0, -3), ...more, ...a.window.messages];
-    await foldConversationSummary(env(db), request({ history }), a.window, 0, NOW);
+    await foldConversationSummary(env(db), request({ history }), TEST_SESSION_ID, a.window, 0, NOW);
     expect(String(vi.mocked(generateText).mock.calls[1]?.[0]?.prompt)).toContain("first");
     expect((await getValidSummary(db, key, 0, NOW))?.summary).toBe("second");
   });
@@ -204,10 +217,10 @@ describe("foldConversationSummary", () => {
     const db = createTestD1();
     const { history, window } = conversation(20);
     modelSays("   ");
-    await foldConversationSummary(env(db), request({ history }), window, 0, NOW);
+    await foldConversationSummary(env(db), request({ history }), TEST_SESSION_ID, window, 0, NOW);
     expect(await rows(db)).toBe(0);
     modelSays("x".repeat(5000));
-    await foldConversationSummary(env(db), request({ history }), window, 0, NOW);
+    await foldConversationSummary(env(db), request({ history }), TEST_SESSION_ID, window, 0, NOW);
     expect(Array.from((await getValidSummary(db, key, 0, NOW))?.summary ?? "")).toHaveLength(
       SUMMARY_POLICY.maxChars,
     );
@@ -217,12 +230,13 @@ describe("foldConversationSummary", () => {
     const db = createTestD1();
     const { history, window } = conversation(20);
     vi.mocked(generateText).mockRejectedValue(new Error("down"));
-    await foldConversationSummary(env(db), request({ history }), window, 0, NOW);
+    await foldConversationSummary(env(db), request({ history }), TEST_SESSION_ID, window, 0, NOW);
     expect(await rows(db)).toBe(0);
     modelSays("dm summary");
     await foldConversationSummary(
       env(db),
       request({ scopeId: "dm", containerId: "discord:@me:1", history }),
+      TEST_SESSION_ID,
       window,
       0,
       NOW,

@@ -6,6 +6,7 @@ import type { GenerationRequest } from "@xenoblade/contracts";
 import { createAdminTools } from "../src/tools/admin-tools";
 import { createFirstPartyTools } from "../src/tools";
 import { createTestD1 } from "./helpers/d1";
+import { TEST_SESSION_ID } from "./helpers/session";
 
 function request(): GenerationRequest {
   return {
@@ -39,7 +40,7 @@ async function schemasOf(tools: ToolSet) {
 describe("first-party tool schemas", () => {
   it("match the recorded schemas and descriptions the model sees", async () => {
     const env = { DB: createTestD1() } as Env;
-    const tools = createFirstPartyTools(env, request(), 0);
+    const tools = createFirstPartyTools(env, request(), 0, TEST_SESSION_ID);
     expect(await schemasOf(tools)).toMatchSnapshot();
   });
 });

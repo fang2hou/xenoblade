@@ -67,7 +67,7 @@ function network(text = "hello there") {
 
 function env(db = createTestD1()): Env {
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the slice of Env transcription reads
-  return { DB: db, OPENROUTER_API_KEY: "test-key" } as unknown as Env;
+  return { DB: db, OPENROUTER_TRANSCRIPTION_KEY: "test-key" } as unknown as Env;
 }
 
 const guild = { scopeId: "g1", persist: true };

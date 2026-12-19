@@ -1,56 +1,50 @@
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
-import { createOpenRouter } from "@openrouter/ai-sdk-provider";
 import { createProviderRegistry, wrapLanguageModel, type LanguageModel } from "ai";
 
-// ── Model Configuration ───────────────────────────────────────────────────
+import { isSessionId, type SessionId } from "./session";
 
-export type ModelProvider = "hyper" | "openrouter";
+// ── Model Configuration ───────────────────────────────────────────────────
 
 export type ReasoningEffort = "low" | "high" | "max";
 
 export interface ModelConfig {
+  /** Command Code Provider API model id, as listed by `GET /provider/v1/models`. */
   id: string;
-  /** Backend provider. Defaults to `"openrouter"` when omitted. */
-  provider?: ModelProvider;
-  /** OpenRouter provider routing preference (unused on Charm Hyper). */
-  providers?: string[];
   temperature?: number;
   maxOutputTokens?: number;
-  /** OpenRouter numeric thinking effort, or Charm Hyper `reasoning_effort` ("low" | "high" | "max"). */
-  thinking?: number | ReasoningEffort;
+  /** Chat Completions `reasoning_effort`; omitted for models that take none. */
+  thinking?: ReasoningEffort;
   /** Whether this model accepts native image URL parts directly. */
   vision?: boolean;
 }
 
 export type ModelRole = "generation" | "summarization" | "vision" | "transcription";
 
-/** Charm Hyper OpenAI-compatible Chat Completions endpoint for DeepSeek models. */
-export const HYPER_BASE_URL = "https://hyper.charm.land/v1";
+/** Command Code Provider API, OpenAI Chat Completions dialect. */
+export const COMMANDCODE_BASE_URL = "https://api.commandcode.ai/provider/v1";
 
-/** Head of the default OpenRouter generation and summarization chains (ADR-004 amendment). */
-const DEFAULT_PRIMARY_MODEL = "deepseek/deepseek-v4.1-flash-1017";
-
-/** Charm Hyper DeepSeek models: economy primary, standard fallback. */
-const HYPER_PRIMARY_MODEL = "deepseek-v4.1-flash-1017-economy";
-const HYPER_FALLBACK_MODEL = "deepseek-v4.1-flash-1017";
+const PRIMARY_MODEL = "deepseek/deepseek-v4.1-flash";
 
 /**
- * Default OpenRouter model chains, used when `HYPER_API_KEY` is unset and as
- * cross-provider fallback when both keys are present.
+ * Default model chains. Every chat and vision role runs on the Command Code
+ * Provider API (ADR-004 amendment 2026-12-19); transcription stays on
+ * OpenRouter's speech-to-text endpoint (ADR-019), the one path Command Code
+ * cannot serve because its schema rejects audio parts.
  */
-const OPENROUTER_DEFAULT_CHAINS: Record<ModelRole, ModelConfig[]> = {
+const DEFAULT_CHAINS: Record<ModelRole, ModelConfig[]> = {
   generation: [
-    { id: DEFAULT_PRIMARY_MODEL, temperature: 0.7 },
-    { id: "deepseek/deepseek-v4-flash-0731", providers: ["DeepSeek", "NovitaAI", "SiliconFlow"] },
+    { id: PRIMARY_MODEL, temperature: 0.7, thinking: "low", vision: true },
+    { id: "deepseek/deepseek-v4-pro", thinking: "low" },
+    { id: "moonshotai/Kimi-K3.1-Pro", vision: true },
   ],
-  summarization: [
-    { id: DEFAULT_PRIMARY_MODEL },
-    { id: "deepseek/deepseek-v4-flash-0731", providers: ["DeepSeek", "NovitaAI", "SiliconFlow"] },
+  summarization: [{ id: PRIMARY_MODEL, thinking: "low" }, { id: "z-ai/glm-5.3-flash" }],
+  vision: [
+    { id: "xiaomi/mimo-v2.6-flash", vision: true },
+    { id: PRIMARY_MODEL, vision: true },
   ],
-  vision: [{ id: "xiaomi/mimo-v2.5", providers: ["Xiaomi", "NovitaAI"] }],
-  // Speech-to-text models of OpenRouter's /audio/transcriptions endpoint
-  // (ADR-019). Priced per audio second: $0.000075 and ~$0.000008.
-  transcription: [{ id: "openai/gpt-transcribe" }, { id: "openai/whisper-large-v3" }],
+  // OpenRouter `/audio/transcriptions` (ADR-019 amendment 2026-12-19). One
+  // model: the transcription key is restricted to it, so there is no fallback.
+  transcription: [{ id: "microsoft/mai-transcribe-2.5" }],
 };
 
 export const GENERATION_LIMITS = {
@@ -62,7 +56,7 @@ export const GENERATION_LIMITS = {
  * Elevated generation budget for owner-only server administration sessions,
  * which combine DeepSeek reasoning with bulk planning tool calls. No short
  * per-step timeout is imposed because a single reasoning + batch-planning step
- * routinely takes 50–90s on OpenRouter.
+ * routinely takes 50–90s.
  */
 export const ADMIN_GENERATION_LIMITS = {
   maxOutputTokens: 327_680,
@@ -70,45 +64,29 @@ export const ADMIN_GENERATION_LIMITS = {
 } as const;
 
 /**
- * Verified per-provider model output token ceilings (from Charm Hyper
- * `/v1/models` and OpenRouter `/api/v1/models`). Used to clamp requested
- * `maxOutputTokens` so fallback models with a
- * lower hard ceiling (e.g. Charm Hyper `deepseek-v4.1-flash-1017` at 262,144
- * on an admin turn requesting 327,680) never receive a 400 Bad Request.
+ * Per-model output token ceilings of the chain models. Command Code's
+ * `/models` publishes no output limit, so these are the upstream vendors'
+ * published ceilings, rounded down where vendors disagree. Used to clamp
+ * requested `maxOutputTokens` so a fallback with a lower ceiling (e.g. an
+ * admin turn requesting 327,680 on `deepseek-v4-pro`) never receives a 400.
  */
 export const MODEL_MAX_OUTPUT_TOKENS: Readonly<Record<string, number>> = {
-  "hyper:deepseek-v4.1-flash-1017-economy": 384_000,
-  "hyper:deepseek-v4.1-flash-1017": 262_144,
-  "hyper:deepseek-v4-pro-0813": 262_144,
-  "hyper:prism": 131_072,
-  "hyper:prism-core": 131_072,
-  "hyper:prism-flash": 131_072,
-  "hyper:kimi-k3.1-pro": 262_144,
-  "hyper:kimi-k3": 16_000,
-  "hyper:glm-5.3": 128_000,
-  "hyper:glm-5.3-flash": 131_072,
-  "hyper:qwen4-max": 128_000,
-  "hyper:qwen3.8-max": 65_536,
-  "hyper:qwen3.8-flash": 128_000,
-  "hyper:gpt-oss-120b": 13_107,
-  "hyper:gemma-4-26b-a4b-it": 25_600,
-  "openrouter:deepseek/deepseek-v4.1-flash-1017": 393_216,
-  "openrouter:deepseek/deepseek-v4-flash-0731": 943_718,
-  "openrouter:xiaomi/mimo-v2.6-flash-mopd": 32_768,
+  "deepseek/deepseek-v4.1-flash": 384_000,
+  "deepseek/deepseek-v4-pro": 262_144,
+  "moonshotai/Kimi-K3.1-Pro": 262_144,
+  "z-ai/glm-5.3-flash": 131_072,
+  "xiaomi/mimo-v2.6-flash": 131_072,
 };
 
-/** Known hard output token ceiling for a model/provider pair, or undefined when unknown. */
-export function getModelMaxOutputTokens(
-  config: Pick<ModelConfig, "id" | "provider">,
-): number | undefined {
-  const { provider, modelId } = resolveModelRef(config);
-  return MODEL_MAX_OUTPUT_TOKENS[`${provider}:${modelId}`];
+/** Known hard output token ceiling for a model, or undefined when unknown. */
+export function getModelMaxOutputTokens(config: Pick<ModelConfig, "id">): number | undefined {
+  return MODEL_MAX_OUTPUT_TOKENS[config.id];
 }
 
 /**
  * Resolve effective `maxOutputTokens` for a call: respect an explicit per-model
  * override (`config.maxOutputTokens`) when set, otherwise `defaultMaxOutputTokens`,
- * and always clamp to the model's known hard provider ceiling when one exists.
+ * and always clamp to the model's known hard ceiling when one exists.
  */
 export function resolveMaxOutputTokens(
   config: ModelConfig | undefined,
@@ -120,53 +98,13 @@ export function resolveMaxOutputTokens(
 }
 
 export interface AiEnv {
-  HYPER_API_KEY?: string;
-  OPENROUTER_API_KEY?: string;
+  COMMANDCODE_API_KEY?: string;
+  /** HMAC key that turns a conversation container key into a session id. */
+  SESSION_ID_KEY?: string;
+  /** OpenRouter key restricted to the transcription model; used for speech-to-text only. */
+  OPENROUTER_TRANSCRIPTION_KEY?: string;
   /** Comma-separated OpenRouter speech-to-text model ids replacing the default transcription chain. */
   TRANSCRIPTION_MODELS?: string;
-}
-
-function hasKey(value: string | undefined): boolean {
-  return value !== undefined && value.trim() !== "";
-}
-
-/** Build the active default chains based on configured provider API keys. */
-function defaultChainsForEnv(env: AiEnv): Record<ModelRole, ModelConfig[]> {
-  if (!hasKey(env.HYPER_API_KEY)) {
-    return OPENROUTER_DEFAULT_CHAINS;
-  }
-  const hasOpenRouter = hasKey(env.OPENROUTER_API_KEY);
-  return {
-    generation: [
-      {
-        id: HYPER_PRIMARY_MODEL,
-        provider: "hyper",
-        temperature: 0.7,
-        thinking: "low",
-        vision: true,
-      },
-      { id: HYPER_FALLBACK_MODEL, provider: "hyper", thinking: "low", vision: true },
-      ...(hasOpenRouter
-        ? [
-            {
-              id: DEFAULT_PRIMARY_MODEL,
-              provider: "openrouter" as const,
-              temperature: 0.7,
-              vision: true,
-            },
-          ]
-        : []),
-    ],
-    summarization: [
-      { id: HYPER_PRIMARY_MODEL, provider: "hyper", thinking: "low" },
-      { id: HYPER_FALLBACK_MODEL, provider: "hyper", thinking: "low" },
-      ...(hasOpenRouter ? [{ id: DEFAULT_PRIMARY_MODEL, provider: "openrouter" as const }] : []),
-    ],
-    vision: hasOpenRouter
-      ? OPENROUTER_DEFAULT_CHAINS.vision
-      : [{ id: HYPER_PRIMARY_MODEL, provider: "hyper", vision: true }],
-    transcription: OPENROUTER_DEFAULT_CHAINS.transcription,
-  };
 }
 
 /** The transcription chain an operator configured, when `TRANSCRIPTION_MODELS` names any model. */
@@ -192,57 +130,54 @@ export function getModelChain(env: AiEnv, role: ModelRole): ModelConfig[] {
   return (
     chainOverride?.[role] ??
     (role === "transcription" ? configuredTranscriptionChain(env) : undefined) ??
-    defaultChainsForEnv(env)[role] ??
-    []
+    DEFAULT_CHAINS[role]
   );
 }
 
-const PROVIDER_PREFIXES: readonly ModelProvider[] = ["hyper", "openrouter"];
+/** Header the Provider API reads a conversation's session id from. */
+export const SESSION_ID_HEADER = "CommandCode-Session-Id";
 
-/**
- * Split a config into its provider and bare model id. A registry-style id
- * (`hyper:deepseek-...`, `openrouter:vendor/model`) carries its provider; the
- * `{ id, provider }` shape the default chains use stays valid.
- */
-export function resolveModelRef(config: Pick<ModelConfig, "id" | "provider">): {
-  provider: ModelProvider;
-  modelId: string;
-} {
-  for (const prefix of PROVIDER_PREFIXES) {
-    if (config.id.startsWith(`${prefix}:`)) {
-      return { provider: prefix, modelId: config.id.slice(prefix.length + 1) };
-    }
+/** Thrown before any byte leaves the Worker when a Provider API request lacks a session id. */
+export class MissingSessionIdError extends Error {
+  constructor() {
+    super(`${SESSION_ID_HEADER} header missing`);
+    this.name = "MissingSessionIdError";
   }
-  return { provider: config.provider ?? "openrouter", modelId: config.id };
 }
 
-/** Registry of the direct providers whose API keys are configured. */
-export function createRegistry(env: AiEnv) {
-  const hyperKey = env.HYPER_API_KEY?.trim();
-  const openRouterKey = env.OPENROUTER_API_KEY?.trim();
+/**
+ * Fail closed: the Provider API rejects a request without a session id from
+ * 2026-12-23, and a request that would go out without one is a bug here.
+ */
+function requireSessionHeader(fetchImpl: typeof fetch): typeof fetch {
+  return async (input, init) => {
+    const value = new Headers(init?.headers).get(SESSION_ID_HEADER);
+    if (value === null || !isSessionId(value)) throw new MissingSessionIdError();
+    return fetchImpl(input, init);
+  };
+}
+
+/** Registry of the Command Code provider, its requests carrying the conversation's session id. */
+export function createRegistry(apiKey: string, sessionId: SessionId) {
   return createProviderRegistry({
-    ...(hyperKey
-      ? {
-          hyper: createOpenAICompatible({
-            name: "hyper",
-            baseURL: HYPER_BASE_URL,
-            apiKey: hyperKey,
-            includeUsage: true,
-            // Backstop for the per-call clamp: a body above a model's verified
-            // ceiling is a 400 upstream, whatever produced it.
-            transformRequestBody: clampBodyToCeiling,
-          }),
-        }
-      : {}),
-    ...(openRouterKey ? { openrouter: createOpenRouter({ apiKey: openRouterKey }) } : {}),
+    commandcode: createOpenAICompatible({
+      name: "commandcode",
+      baseURL: COMMANDCODE_BASE_URL,
+      apiKey,
+      headers: { [SESSION_ID_HEADER]: sessionId },
+      includeUsage: true,
+      // Resolved per call so a test's stubbed global fetch is the one wrapped.
+      fetch: (input, init) => requireSessionHeader(globalThis.fetch)(input, init),
+      // Backstop for the per-call clamp: a body above a model's ceiling is a
+      // 400 upstream, whatever produced it.
+      transformRequestBody: clampBodyToCeiling,
+    }),
   });
 }
 
 function clampBodyToCeiling(body: Record<string, unknown>): Record<string, unknown> {
   const ceiling =
-    typeof body.model === "string"
-      ? getModelMaxOutputTokens({ id: body.model, provider: "hyper" })
-      : undefined;
+    typeof body.model === "string" ? getModelMaxOutputTokens({ id: body.model }) : undefined;
   if (ceiling === undefined) return body;
   const next = { ...body };
   for (const key of ["max_tokens", "max_completion_tokens"]) {
@@ -252,41 +187,18 @@ function clampBodyToCeiling(body: Record<string, unknown>): Record<string, unkno
   return next;
 }
 
-type JSONValue = string | number | boolean | null | JSONValue[] | { [key: string]: JSONValue };
-type ModelProviderOptions = Record<string, Record<string, JSONValue>>;
-
-/** Per-model request options, sent as `providerOptions` on every call of the model. */
-function providerOptionsFor(
-  config: ModelConfig,
-  provider: ModelProvider,
-  sessionId: string | undefined,
-): ModelProviderOptions | undefined {
-  if (provider === "hyper") {
-    return typeof config.thinking === "string"
-      ? { hyper: { reasoningEffort: config.thinking } }
-      : undefined;
+/**
+ * Create a Command Code model whose every request carries `sessionId` — the
+ * keyed hash of the conversation container (see {@link conversationSessionId}).
+ */
+export function createModel(env: AiEnv, config: ModelConfig, sessionId: SessionId): LanguageModel {
+  const apiKey = env.COMMANDCODE_API_KEY?.trim();
+  if (apiKey === undefined || apiKey === "") {
+    throw new Error("COMMANDCODE_API_KEY is not configured");
   }
-  const options: Record<string, JSONValue> = {};
-  if (sessionId) options.session_id = sessionId;
-  if (config.providers) options.provider = { order: config.providers, allow_fallbacks: true };
-  if (config.thinking !== undefined) options.reasoning = { effort: config.thinking };
-  return Object.keys(options).length > 0 ? { openrouter: options } : undefined;
-}
-
-/** Create a LanguageModel from a config via Charm Hyper or OpenRouter. */
-export function createModel(env: AiEnv, config: ModelConfig, sessionId?: string): LanguageModel {
-  const { provider, modelId } = resolveModelRef(config);
-  const keyName = provider === "hyper" ? "HYPER_API_KEY" : "OPENROUTER_API_KEY";
-  if (!hasKey(env[keyName])) {
-    throw new Error(`${keyName} is not configured`);
-  }
-  const registry = createRegistry(env);
-  const model =
-    provider === "hyper"
-      ? registry.languageModel(`hyper:${modelId}`)
-      : registry.languageModel(`openrouter:${modelId}`);
-  const providerOptions = providerOptionsFor(config, provider, sessionId);
-  if (providerOptions === undefined) return model;
+  const model = createRegistry(apiKey, sessionId).languageModel(`commandcode:${config.id}`);
+  if (config.thinking === undefined) return model;
+  const providerOptions = { commandcode: { reasoningEffort: config.thinking } };
   return wrapLanguageModel({
     model,
     middleware: {
@@ -338,5 +250,6 @@ export function composeSystemPrompt(parts: {
 }
 
 export * from "./chain";
+export * from "./session";
 export * from "./usage";
 export * from "./transcribe";
