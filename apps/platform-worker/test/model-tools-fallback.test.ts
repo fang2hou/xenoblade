@@ -1,11 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { generateText } from "ai";
 import type * as Ai from "ai";
-import { setModelChainsForTest } from "@xenoblade/ai";
+import { createModel, setModelChainsForTest } from "@xenoblade/ai";
 import type * as AiPackage from "@xenoblade/ai";
 
 import { createReadUrlTool } from "../src/tools/read-url";
 import { createVisionTool } from "../src/tools/vision";
+import { TEST_SESSION_ID } from "./helpers/session";
 
 vi.mock("ai", async (importOriginal) => {
   const actual = await importOriginal<typeof Ai>();
@@ -20,7 +21,7 @@ vi.mock("@xenoblade/ai", async (importOriginal) => {
   };
 });
 
-const env = { OPENROUTER_API_KEY: "test-key" } as Env;
+const env = { COMMANDCODE_API_KEY: "test-key", SESSION_ID_KEY: "test-session-key" } as Env;
 
 beforeEach(() => {
   setModelChainsForTest({
@@ -62,7 +63,7 @@ describe("read_url compression", () => {
     vi.mocked(generateText)
       .mockRejectedValueOnce(new Error("primary down"))
       .mockResolvedValueOnce(reply("Key facts."));
-    const result = await createReadUrlTool(env).execute?.(
+    const result = await createReadUrlTool(env, TEST_SESSION_ID).execute?.(
       { url: "https://example.com/a" },
       options,
     );
@@ -73,7 +74,7 @@ describe("read_url compression", () => {
   it("returns the truncated raw text when every summarization model fails", async () => {
     stubPage();
     vi.mocked(generateText).mockRejectedValue(new Error("all down"));
-    const result = await createReadUrlTool(env).execute?.(
+    const result = await createReadUrlTool(env, TEST_SESSION_ID).execute?.(
       { url: "https://example.com/a" },
       options,
     );
@@ -89,14 +90,23 @@ describe("vision_describe", () => {
     vi.mocked(generateText)
       .mockRejectedValueOnce(new Error("primary down"))
       .mockResolvedValueOnce(reply("A cat."));
-    const result = await createVisionTool(env).vision_describe?.execute?.(input, options);
+    const result = await createVisionTool(env, TEST_SESSION_ID).vision_describe?.execute?.(
+      input,
+      options,
+    );
     expect(result).toEqual({ description: "A cat." });
     expect(calledModels()).toEqual(["test/vision-primary", "test/vision-fallback"]);
+    expect(vi.mocked(createModel).mock.calls.every((call) => call[2] === TEST_SESSION_ID)).toBe(
+      true,
+    );
   });
 
   it("reports an error object when every vision model fails", async () => {
     vi.mocked(generateText).mockRejectedValue(new Error("all down"));
-    const result = await createVisionTool(env).vision_describe?.execute?.(input, options);
+    const result = await createVisionTool(env, TEST_SESSION_ID).vision_describe?.execute?.(
+      input,
+      options,
+    );
     expect(result).toMatchObject({ description: null });
     expect(calledModels()).toHaveLength(2);
   });

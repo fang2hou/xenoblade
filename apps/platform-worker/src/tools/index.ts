@@ -1,5 +1,5 @@
 import type { ToolSet } from "ai";
-import type { UsageMeter } from "@xenoblade/ai";
+import type { SessionId, UsageMeter } from "@xenoblade/ai";
 import type { GenerationRequest } from "@xenoblade/contracts";
 
 import { getAdminConfig, isAdminSession } from "../admin-plans";
@@ -29,6 +29,7 @@ export function createFirstPartyTools(
   env: Env,
   req: GenerationRequest,
   resetAt: number,
+  sessionId: SessionId,
   transcription?: { scope: TranscriptScope; meter: UsageMeter },
 ): ToolSet {
   const adminConfig = isAdminSession(env, req) ? getAdminConfig(env) : null;
@@ -41,8 +42,8 @@ export function createFirstPartyTools(
   ];
   return {
     ...createSearchTools(env),
-    read_url: createReadUrlTool(env),
-    ...createVisionTool(env),
+    read_url: createReadUrlTool(env, sessionId),
+    ...createVisionTool(env, sessionId),
     ...(transcription === undefined ? {} : createTranscribeTool({ env, req, ...transcription })),
     ...createMemoryTools({ db: env.DB, userId: req.userId, scopeId: req.scopeId }),
     ...createSoulTools(env, req.scopeId),

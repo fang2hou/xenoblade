@@ -7,7 +7,7 @@ import {
   transcribeAudio,
 } from "../src/index";
 
-const env = { OPENROUTER_API_KEY: "test-key" };
+const env = { OPENROUTER_TRANSCRIPTION_KEY: "test-key" };
 
 function reply(body: unknown, status = 200): typeof fetch {
   return vi.fn<typeof fetch>(async () => Response.json(body, { status }));
@@ -22,7 +22,7 @@ describe("transcribeAudio", () => {
 
     const result = await transcribeAudio(
       env,
-      { id: "openai/gpt-transcribe" },
+      { id: "microsoft/mai-transcribe-2.5" },
       { audio: new Uint8Array([1, 2, 3]), format: "ogg", timeoutMs: 5_000, fetchImpl },
     );
 
@@ -32,7 +32,7 @@ describe("transcribeAudio", () => {
     expect(init?.headers).toEqual({ Authorization: "Bearer test-key" });
     const form = init?.body;
     expect(form).toBeInstanceOf(FormData);
-    expect((form as FormData).get("model")).toBe("openai/gpt-transcribe");
+    expect((form as FormData).get("model")).toBe("microsoft/mai-transcribe-2.5");
     expect(((form as FormData).get("file") as File).name).toBe("audio.ogg");
   });
 
@@ -62,15 +62,14 @@ describe("transcribeAudio", () => {
         { id: "m" },
         { audio: new Uint8Array(1), format: "ogg", timeoutMs: 1_000 },
       ),
-    ).rejects.toThrow("OPENROUTER_API_KEY");
+    ).rejects.toThrow("OPENROUTER_TRANSCRIPTION_KEY");
   });
 });
 
 describe("transcription chain", () => {
-  it("defaults to GPT Transcribe with Whisper Large V3 as fallback", () => {
+  it("defaults to MAI-Transcribe 2.5 alone, the one model its key may call", () => {
     expect(getModelChain(env, "transcription").map((m) => m.id)).toEqual([
-      "openai/gpt-transcribe",
-      "openai/whisper-large-v3",
+      "microsoft/mai-transcribe-2.5",
     ]);
   });
 

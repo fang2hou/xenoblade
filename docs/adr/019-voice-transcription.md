@@ -3,6 +3,7 @@
 - **Status**: Accepted
 - **Date**: 2026-12-01
 - **Amends**: ADR-004 (new `transcription` role); reads under ADR-002 (credential isolation) and the DM-privacy invariant
+- **Amended**: 2026-12-19 (OpenRouter transcription-only key and model)
 
 ## Context
 
@@ -19,6 +20,8 @@ A Discord voice message is an `audio/ogg` attachment with no text. The bot saw a
 7. **Logging.** `audio_transcribed`, `audio_transcripts_attached`, and failure events carry model, byte and character counts, seconds, status, and error names — never audio, transcript, URL, or provider text.
 8. **`transcribe_audio` tool.** For audio a user points at: a Discord message link or id of a message in the request's history/anchor window, a Discord attachment URL, or a public audio URL (SSRF-gated, uncached). Discord links and attachment URLs must lie in this guild and in a channel the conversation can read (the current channel, its parent, or a public channel; a DM only its own). At most 3 calls per generation, charged to the same meter.
 9. **Message links in a request.** The Runtime follows up to two message links in a guild message to the same guild when both the author and the bot can read the channel, and sends the linked message's audio attachments with the request, so "listen to the voice at <link>" reaches the same path as an attachment.
+
+_Amendment (2026-12-19, provider key and model):_ OpenRouter now serves transcription and nothing else (every chat and vision call moved to the Command Code Provider API, ADR-004 amendment of the same date); Command Code's message schema rejects audio parts and it has no speech-to-text endpoint, so audio cannot move with them. The key is a dedicated Worker secret, `OPENROUTER_TRANSCRIPTION_KEY`, restricted on OpenRouter to the one model; `OPENROUTER_API_KEY` is gone from the code. The default chain is that single model, `microsoft/mai-transcribe-2.5` (Azure; 60 languages with automatic language identification and code switching; $0.10 per audio hour, about $0.0017 per minute, so an 8-second voice message costs about $0.0002). There is no fallback: when it fails the marker reads "transcription failed", and with no key "transcription is not configured". MAI-Transcribe reads WAV, MP3, FLAC, and Ogg-Opus — Discord voice messages are Ogg-Opus, so nothing is transcoded — and the Worker now offers only those containers; other audio (`m4a`, `webm`, `aac`) is marked "unsupported audio format" without a call. `TRANSCRIPTION_MODELS` still overrides the chain. Transcription requests carry no session id. Decision point 3's provider, key, and default chain are superseded by this amendment.
 
 ## Alternatives Considered
 

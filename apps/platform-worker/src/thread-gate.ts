@@ -2,6 +2,7 @@ import { generateText } from "ai";
 
 import {
   ChainNext,
+  conversationSessionId,
   createModel,
   getModelChain,
   resolveMaxOutputTokens,
@@ -202,6 +203,12 @@ export async function handleThreadShouldReply(
   const started = Date.now();
 
   try {
+    // The thread's own container key, as the Runtime builds it for a guild
+    // thread, so the gate shares the session of the thread's generations.
+    const sessionId = conversationSessionId(
+      env,
+      `discord:${req.scopeId}:${req.parentChannelId ?? req.channelId}:${req.channelId}`,
+    );
     const { value: decision, config } = await runChain({
       chain: getModelChain(env, "summarization"),
       deadlineAt: started + GATE_DEADLINE_MS,
@@ -209,7 +216,7 @@ export async function handleThreadShouldReply(
       deadlineError: () => new Error("gate deadline"),
       attempt: async ({ config, remainingMs }) => {
         const result = await generateText({
-          model: createModel(env, config),
+          model: createModel(env, config, sessionId),
           system: GATE_SYSTEM,
           prompt,
           maxOutputTokens: resolveMaxOutputTokens(config, GATE_MAX_OUTPUT_TOKENS),

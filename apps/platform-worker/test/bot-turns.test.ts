@@ -225,7 +225,12 @@ describe("generation stores bot turns", () => {
 
   const env = (db = createTestD1()) => {
     setModelChainsForTest({ generation: [{ id: "test/primary" }] });
-    return { DB: db, INTERNAL_API_TOKEN: "t", OPENROUTER_API_KEY: "k" } as Env;
+    return {
+      DB: db,
+      INTERNAL_API_TOKEN: "t",
+      COMMANDCODE_API_KEY: "k",
+      SESSION_ID_KEY: "test-session-key",
+    } as Env;
   };
 
   const req = (overrides: Partial<GenerationRequest> = {}): GenerationRequest => ({

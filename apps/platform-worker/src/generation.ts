@@ -4,12 +4,14 @@ import {
   ADMIN_GENERATION_LIMITS,
   ChainNext,
   composeSystemPrompt,
+  conversationSessionId,
   createModel,
   GENERATION_LIMITS,
   getModelChain,
   resolveMaxOutputTokens,
   runChain,
   UsageMeter,
+  type SessionId,
 } from "@xenoblade/ai";
 import type {
   AdminActionPlan,
@@ -262,7 +264,7 @@ const MAX_STEPS = 12;
 /**
  * Appended on the last step and on DSML-leak rescue calls so the model knows
  * its tool budget is spent and writes the final answer directly. Keeping
- * `tools` intact while setting `toolChoice: "none"` ensures OpenRouter sends
+ * `tools` intact while setting `toolChoice: "none"` ensures the provider sends
  * `tool_choice: "none"` (dropping `tools` via `activeTools: []` omits
  * `tool_choice`, invalidates the prompt cache, and causes DeepSeek models to
  * emit raw DSML markup as plain text).
@@ -435,6 +437,27 @@ async function runGenerationPipeline(
 ): Promise<GenerationResult> {
   const adminSession = isAdminSession(env, incoming);
 
+  // Every model call of this conversation carries one keyed session id; a
+  // Worker that cannot derive it makes no model call at all.
+  let sessionId: SessionId;
+  try {
+    sessionId = conversationSessionId(env, incoming.containerId);
+  } catch (error) {
+    console.log(
+      JSON.stringify({
+        event: "session_id_unavailable",
+        error: error instanceof Error ? error.name : typeof error,
+      }),
+    );
+    return {
+      status: "error",
+      requestId,
+      code: "session_id_unavailable",
+      message: "SESSION_ID_KEY is not configured",
+      retryable: false,
+    };
+  }
+
   // Budget (continuation hops of an admin read-proxy turn already reserved on hop 0).
   let reservationId: number | null = null;
   if (!(adminSession && incoming.adminContinuation === true)) {
@@ -515,7 +538,7 @@ async function runGenerationPipeline(
 
   // Tools — ALL models get ALL tools (MCP + first-party + vision); the soul,
   // memory, and history tools act on this request's user, scope, and channel
-  const firstPartyTools = createFirstPartyTools(env, req, cutoff, {
+  const firstPartyTools = createFirstPartyTools(env, req, cutoff, sessionId, {
     scope: transcriptScope,
     meter,
   });
@@ -530,7 +553,6 @@ async function runGenerationPipeline(
   // Model chain — try each model until one produces a response, within one
   // wall-clock budget for the whole chain.
   const chain = getModelChain(env, "generation");
-  const sessionId = `xenoblade:${req.containerId}`;
   const chainDeadline = now + (adminSession ? ADMIN_CHAIN_DEADLINE_MS : CHAIN_DEADLINE_MS);
 
   let result: Awaited<ReturnType<typeof generateText>> | undefined;
@@ -607,7 +629,7 @@ async function runGenerationPipeline(
               // A question for the user or a Runtime-proxied Discord read ends
               // the current hop cleanly.
               stopWhen: [isStepCount(MAX_STEPS), stoppedOnAskUser, stoppedOnDiscordRead],
-              // The last step keeps `tools` defined so OpenRouter serializes
+              // The last step keeps `tools` defined so the provider serializes
               // `tool_choice: "none"` and keeps the prompt cache warm, paired
               // with an explicit synthesis notice so the model answers directly.
               prepareStep: ({ stepNumber, messages }) =>
@@ -957,7 +979,14 @@ async function runGenerationPipeline(
   if (askPrompt === undefined && !adminSession) {
     await safeRecordBotTurn(env, req, finalReply);
     if (isPublicTurn(req)) {
-      const fold = foldConversationSummary(env, req, contextDecision, cutoff, Date.now());
+      const fold = foldConversationSummary(
+        env,
+        req,
+        sessionId,
+        contextDecision,
+        cutoff,
+        Date.now(),
+      );
       if (ctx?.waitUntil === undefined) await fold;
       else ctx.waitUntil(fold);
     }

@@ -114,7 +114,8 @@ function makeEnv(db = createTestD1()): Env {
   return {
     DB: db,
     INTERNAL_API_TOKEN: "test-internal-token",
-    OPENROUTER_API_KEY: "test-key",
+    COMMANDCODE_API_KEY: "test-key",
+    SESSION_ID_KEY: "test-session-key",
   } as Env;
 }
 

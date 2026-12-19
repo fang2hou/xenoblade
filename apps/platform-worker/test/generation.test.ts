@@ -4,6 +4,7 @@ import { MockLanguageModelV3 } from "ai/test";
 import type * as Ai from "ai";
 import type * as AiPackage from "@xenoblade/ai";
 import {
+  conversationSessionId,
   createModel,
   GENERATION_LIMITS,
   setModelChainsForTest,
@@ -90,8 +91,29 @@ function makeEnv(generation: ModelConfig[], db = createTestD1()): Env {
   return {
     DB: db,
     INTERNAL_API_TOKEN: "test-internal-token",
-    OPENROUTER_API_KEY: "test-key",
+    COMMANDCODE_API_KEY: "test-key",
+    SESSION_ID_KEY: "test-session-key",
     ARTIFICIAL_ANALYSIS_API_KEY: "test-key",
+  } as Env;
+}
+
+/** Whether the `call`-th model attempt was sent a native image part. */
+function hasImage(call: number): boolean {
+  return JSON.stringify(vi.mocked(generateText).mock.calls[call]?.[0]?.messages ?? []).includes(
+    '"type":"image"',
+  );
+}
+
+/** An env on the default Command Code chains. */
+function defaultChainEnv(overrides: Partial<Env> = {}): Env {
+  setModelChainsForTest(undefined);
+  return {
+    DB: createTestD1(),
+    INTERNAL_API_TOKEN: "test-internal-token",
+    COMMANDCODE_API_KEY: "test-key",
+    SESSION_ID_KEY: "test-session-key",
+    ARTIFICIAL_ANALYSIS_API_KEY: "test-key",
+    ...overrides,
   } as Env;
 }
 
@@ -161,13 +183,8 @@ describe("generate model options", () => {
     expect(options).not.toHaveProperty("temperature");
   });
 
-  it("uses Charm Hyper economy primary when HYPER_API_KEY is configured and sends native images to vision-capable fallbacks", async () => {
-    const env = {
-      DB: createTestD1(),
-      INTERNAL_API_TOKEN: "test-internal-token",
-      HYPER_API_KEY: "test-hyper-key",
-      ARTIFICIAL_ANALYSIS_API_KEY: "test-key",
-    } as Env;
+  it("falls back to the fast lane on the default chain and still sends it native images", async () => {
+    const env = defaultChainEnv();
     vi.mocked(generateText)
       .mockRejectedValueOnce(new Error("primary transient failure"))
       .mockResolvedValueOnce({
@@ -193,30 +210,21 @@ describe("generate model options", () => {
 
     expect(result).toMatchObject({
       status: "completed",
-      usage: { model: "deepseek-v4.1-flash-1017", cacheReadTokens: 10 },
+      usage: { model: "deepseek/deepseek-v4.1-flash-fast", cacheReadTokens: 10 },
     });
-    // Both Charm Hyper models declare vision: true, so the fallback still gets native image parts.
-    const fallbackMessages = vi.mocked(generateText).mock.calls[1]?.[0]?.messages ?? [];
-    const lastContent = fallbackMessages.at(-1)?.content;
-    expect(Array.isArray(lastContent)).toBe(true);
-    expect((lastContent as Array<{ type: string }>).some((part) => part.type === "image")).toBe(
-      true,
-    );
+    // Both DeepSeek lanes read images, so the fallback gets the image inline too.
+    expect(hasImage(0)).toBe(true);
+    expect(hasImage(1)).toBe(true);
 
     const row = await env.DB.prepare("SELECT model, cache_read_tokens FROM interactions").first<{
       model: string;
       cache_read_tokens: number;
     }>();
-    expect(row).toEqual({ model: "deepseek-v4.1-flash-1017", cache_read_tokens: 10 });
+    expect(row).toEqual({ model: "deepseek/deepseek-v4.1-flash-fast", cache_read_tokens: 10 });
   });
 
   it("counts the tokens of a failed attempt and of the fallback in the reported usage", async () => {
-    const env = {
-      DB: createTestD1(),
-      INTERNAL_API_TOKEN: "test-internal-token",
-      HYPER_API_KEY: "test-hyper-key",
-      ARTIFICIAL_ANALYSIS_API_KEY: "test-key",
-    } as Env;
+    const env = defaultChainEnv();
     vi.mocked(generateText)
       .mockImplementationOnce(async (options) => {
         await options.onStepEnd?.({
@@ -235,7 +243,45 @@ describe("generate model options", () => {
 
     expect(result).toMatchObject({
       status: "completed",
-      usage: { model: "deepseek-v4.1-flash-1017", inputTokens: 115, outputTokens: 27 },
+      usage: { model: "deepseek/deepseek-v4.1-flash-fast", inputTokens: 115, outputTokens: 27 },
+    });
+  });
+
+  it("gives every model call of a conversation one keyed session id, never the container key", async () => {
+    const env = defaultChainEnv();
+    vi.mocked(createModel).mockClear();
+    vi.mocked(generateText)
+      .mockRejectedValueOnce(new Error("primary transient failure"))
+      .mockResolvedValueOnce({
+        text: "Fallback answer.",
+        usage: { inputTokens: 1, outputTokens: 1, inputTokenDetails: {} },
+        toolResults: [],
+        steps: [{}],
+      } as unknown as Ai.GenerateTextResult<Ai.ToolSet, never, never>);
+
+    await generate(env, request({ containerId: "discord:111:222:333" }));
+
+    const sessionIds = vi.mocked(createModel).mock.calls.map((call) => call[2]);
+    expect(sessionIds).toHaveLength(2);
+    expect(new Set(sessionIds).size).toBe(1);
+    const sessionId = sessionIds[0] ?? "";
+    expect(sessionId).toBe(conversationSessionId(env, "discord:111:222:333"));
+    expect(sessionId).toMatch(/^xb_[A-Za-z0-9_-]{22}$/);
+    for (const id of ["111", "222", "333", "discord"]) expect(sessionId).not.toContain(id);
+  });
+
+  it("makes no model call and reserves no budget when SESSION_ID_KEY is missing", async () => {
+    const env = defaultChainEnv({ SESSION_ID_KEY: undefined });
+    stubModel();
+
+    const result = await generate(env, request());
+
+    expect(result).toMatchObject({ status: "error", code: "session_id_unavailable" });
+    expect(generateText).not.toHaveBeenCalled();
+    expect(
+      await env.DB.prepare("SELECT COUNT(*) AS n FROM generation_reservations").first(),
+    ).toEqual({
+      n: 0,
     });
   });
 });

@@ -396,7 +396,12 @@ describe("generation injects recalled messages", () => {
 
   const env = () => {
     setModelChainsForTest({ generation: [{ id: "test/primary" }] });
-    return { DB: createTestD1(), INTERNAL_API_TOKEN: "t", OPENROUTER_API_KEY: "k" } as Env;
+    return {
+      DB: createTestD1(),
+      INTERNAL_API_TOKEN: "t",
+      COMMANDCODE_API_KEY: "k",
+      SESSION_ID_KEY: "test-session-key",
+    } as Env;
   };
 
   const lastUserText = () => {

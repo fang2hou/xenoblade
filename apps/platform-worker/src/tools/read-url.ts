@@ -1,7 +1,13 @@
 import { generateText } from "ai";
 import type { Tool } from "ai";
 
-import { createModel, getModelChain, resolveMaxOutputTokens, runChain } from "@xenoblade/ai";
+import {
+  createModel,
+  getModelChain,
+  resolveMaxOutputTokens,
+  runChain,
+  type SessionId,
+} from "@xenoblade/ai";
 
 import { z } from "zod";
 
@@ -72,7 +78,7 @@ function hostOf(url: string): string {
 /** Total budget for compressing one page across the summarization chain. */
 const READ_URL_COMPRESS_DEADLINE_MS = 30_000;
 
-export function createReadUrlTool(env: Env): Tool {
+export function createReadUrlTool(env: Env, sessionId: SessionId): Tool {
   return defineTool({
     name: "read_url",
     description:
@@ -138,7 +144,7 @@ export function createReadUrlTool(env: Env): Tool {
             deadlineError: () => new Error("compression deadline"),
             attempt: ({ config, remainingMs }) =>
               generateText({
-                model: createModel(env, config),
+                model: createModel(env, config, sessionId),
                 prompt:
                   "Extract key facts from this page. Preserve numbers, dates, names. " +
                   "Remove ads/navigation. Output markdown.\n\n" +

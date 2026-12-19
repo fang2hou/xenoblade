@@ -19,6 +19,7 @@ import {
   type HistoryToolOutput,
 } from "../src/tools/history-tools";
 import { createFailingD1, createTestD1 } from "./helpers/d1";
+import { TEST_SESSION_ID } from "./helpers/session";
 
 const EXECUTION: ToolExecutionOptions<Record<string, unknown>> = {
   toolCallId: "call-1",
@@ -507,7 +508,7 @@ describe("history tools scope", () => {
   ];
 
   it("offers the three history tools to a guild generation", () => {
-    const tools = createFirstPartyTools(env(createTestD1()), aRequest(), 0);
+    const tools = createFirstPartyTools(env(createTestD1()), aRequest(), 0, TEST_SESSION_ID);
 
     for (const name of HISTORY_TOOLS) expect(tools[name]?.execute).toBeTypeOf("function");
   });
@@ -517,6 +518,7 @@ describe("history tools scope", () => {
       env(createTestD1()),
       aRequest({ scopeId: "dm", containerId: "discord:@me:42", channelId: "42" }),
       0,
+      TEST_SESSION_ID,
     );
 
     for (const name of HISTORY_TOOLS) expect(tools).not.toHaveProperty(name);
@@ -589,6 +591,7 @@ describe("history tools and what may be read back", () => {
       env(context.db),
       aRequest({ publicChannelIds: [C1] }),
       context.resetAt,
+      TEST_SESSION_ID,
     );
 
     expect(await run<HistoryToolOutput>(tools, "get_recent_messages", { channel_id: C2 })).toEqual({
@@ -632,7 +635,12 @@ describe("history tools and what may be read back", () => {
     const stored = Array.from({ length: 6 }, (_, i) => message(i + 1));
     await store(context.db, stored);
 
-    const tools = createFirstPartyTools(env(context.db), aRequest(), stored[3]?.createdAt ?? 0);
+    const tools = createFirstPartyTools(
+      env(context.db),
+      aRequest(),
+      stored[3]?.createdAt ?? 0,
+      TEST_SESSION_ID,
+    );
 
     expect(ids(await run<HistoryToolOutput>(tools, "get_recent_messages", {}))).toEqual([
       "m4",

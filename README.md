@@ -42,7 +42,7 @@ Mentions in text channels open auto-followed discussion threads gated by a deter
 
 ### `3` Web Search, Page Reading, Vision, and MCP
 
-First-party tools provide Brave web search and answers, SSRF-gated web page summarization, image understanding, and read-only remote MCP servers with per-server and per-tool allowlists. Model routing supports Charm Hyper and OpenRouter with per-role fallback chains and model output token clamping.
+First-party tools provide Brave web search and answers, SSRF-gated web page summarization, image understanding, and read-only remote MCP servers with per-server and per-tool allowlists. Every chat and vision call runs DeepSeek V4.1 Flash on the Command Code Provider API, falling back to its fast lane, a keyed per-conversation session id, and model output token clamping; voice transcription runs on OpenRouter.
 
 ### `4` Scoped Memory, Bot Soul, and Opt-In DMs
 
@@ -74,17 +74,18 @@ See [DEVELOPMENT.md](./DEVELOPMENT.md) for the full local setup, validation, and
 
 ### Platform Worker (`apps/platform-worker/.dev.vars` or `wrangler secret put`)
 
-| Variable                      | Required | Purpose                                                                 |
-| ----------------------------- | -------- | ----------------------------------------------------------------------- |
-| `INTERNAL_API_TOKEN`          | Yes      | Shared bearer token authenticating Runtime calls to `/internal/v1/*`    |
-| `HYPER_API_KEY`               | One of   | Routes DeepSeek calls through Charm Hyper (with `OPENROUTER_API_KEY`)   |
-| `OPENROUTER_API_KEY`          | One of   | Routes model chains through OpenRouter (and cross-provider fallback)    |
-| `BRAVE_SEARCH_API_KEY`        | No       | Enables the `web_search` tool                                           |
-| `BRAVE_ANSWER_API_KEY`        | No       | Enables the `web_answer` tool                                           |
-| `GITHUB_MCP_TOKEN`            | No       | Authenticates the optional GitHub MCP server                            |
-| `ARTIFICIAL_ANALYSIS_API_KEY` | No       | Authenticates the optional Artificial Analysis MCP server               |
-| `ADMIN_GUILD_ID`              | No       | Target guild ID for owner-approved server administration (paired below) |
-| `ADMIN_OWNER_USER_ID`         | No       | Owner Discord user ID for server administration (paired above)          |
+| Variable                       | Required | Purpose                                                                 |
+| ------------------------------ | -------- | ----------------------------------------------------------------------- |
+| `INTERNAL_API_TOKEN`           | Yes      | Shared bearer token authenticating Runtime calls to `/internal/v1/*`    |
+| `COMMANDCODE_API_KEY`          | Yes      | Command Code Provider API key for every chat and vision model call      |
+| `SESSION_ID_KEY`               | Yes      | HMAC key deriving each conversation's `CommandCode-Session-Id`          |
+| `OPENROUTER_TRANSCRIPTION_KEY` | No       | OpenRouter key restricted to `microsoft/mai-transcribe-2.5` (voice)     |
+| `BRAVE_SEARCH_API_KEY`         | No       | Enables the `web_search` tool                                           |
+| `BRAVE_ANSWER_API_KEY`         | No       | Enables the `web_answer` tool                                           |
+| `GITHUB_MCP_TOKEN`             | No       | Authenticates the optional GitHub MCP server                            |
+| `ARTIFICIAL_ANALYSIS_API_KEY`  | No       | Authenticates the optional Artificial Analysis MCP server               |
+| `ADMIN_GUILD_ID`               | No       | Target guild ID for owner-approved server administration (paired below) |
+| `ADMIN_OWNER_USER_ID`          | No       | Owner Discord user ID for server administration (paired above)          |
 
 ### Discord Runtime (shell environment or host `.env`)
 
@@ -101,7 +102,7 @@ See [DEVELOPMENT.md](./DEVELOPMENT.md) for the full local setup, validation, and
 
 ### External services
 
-- Required: Discord application, Cloudflare (Workers and D1), Charm Hyper and/or OpenRouter, and a self-hosted Docker host with a container registry for the runtime.
+- Required: Discord application, Cloudflare (Workers and D1), a Command Code Provider API key (plus an OpenRouter key for voice transcription), and a self-hosted Docker host with a container registry for the runtime.
 - Optional: Brave Search/Answer APIs and remote MCP servers (GitHub, Artificial Analysis).
 
 </details>

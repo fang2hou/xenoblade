@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { generateText } from "ai";
 import type * as Ai from "ai";
-import { setModelChainsForTest } from "@xenoblade/ai";
+import { conversationSessionId, createModel, setModelChainsForTest } from "@xenoblade/ai";
 import type * as AiPackage from "@xenoblade/ai";
 import type { ThreadShouldReplyRequest } from "@xenoblade/contracts";
 
@@ -31,7 +31,8 @@ function makeEnv(db = createTestD1()): Env {
   return {
     DB: db,
     INTERNAL_API_TOKEN: TOKEN,
-    OPENROUTER_API_KEY: "test-key",
+    COMMANDCODE_API_KEY: "test-key",
+    SESSION_ID_KEY: "test-session-key",
   } as Env;
 }
 
@@ -103,6 +104,23 @@ describe("parseGateDecision", () => {
 });
 
 describe("handleThreadShouldReply", () => {
+  it("calls every gate model with the session id of the thread's own container", async () => {
+    const env = makeEnv();
+    vi.mocked(createModel).mockClear();
+    vi.mocked(generateText)
+      .mockRejectedValueOnce(new Error("primary down"))
+      .mockResolvedValueOnce({ text: '{"reply": false}' } as unknown as Ai.GenerateTextResult<
+        Ai.ToolSet,
+        never,
+        never
+      >);
+
+    await handleThreadShouldReply(env, validBody());
+
+    const expected = conversationSessionId(env, "discord:g1:c1:t1");
+    expect(vi.mocked(createModel).mock.calls.map((call) => call[2])).toEqual([expected, expected]);
+  });
+
   it("rejects malformed bodies and DM scope", async () => {
     const env = makeEnv();
     expect(await handleThreadShouldReply(env, null)).toEqual({

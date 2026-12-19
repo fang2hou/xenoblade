@@ -7,6 +7,7 @@ import {
   getModelChain,
   resolveMaxOutputTokens,
   runChain,
+  type SessionId,
 } from "@xenoblade/ai";
 
 import { isWithinContext, type ContextDecision } from "./context";
@@ -183,6 +184,7 @@ function foldPrompt(previous: string | null, messages: readonly HistoryMessage[]
 /** Ask the summarization chain for the merged summary; null when no model answers. */
 async function summarize(
   env: Env,
+  sessionId: SessionId,
   previous: string | null,
   messages: readonly HistoryMessage[],
 ): Promise<string | null> {
@@ -195,7 +197,7 @@ async function summarize(
       deadlineError: () => new Error("summary deadline"),
       attempt: async ({ config, remainingMs }) => {
         const result = await generateText({
-          model: createModel(env, config),
+          model: createModel(env, config, sessionId),
           system: FOLD_SYSTEM,
           prompt,
           maxOutputTokens: resolveMaxOutputTokens(config, SUMMARY_POLICY.maxOutputTokens),
@@ -232,6 +234,7 @@ async function summarize(
 export async function foldConversationSummary(
   env: Env,
   req: GenerationRequest,
+  sessionId: SessionId,
   window: ContextDecision,
   cutoff: number,
   now: number,
@@ -248,7 +251,7 @@ export async function foldConversationSummary(
     if (displaced.length < SUMMARY_POLICY.minDisplaced) return;
 
     const batch = displaced.slice(-SUMMARY_POLICY.maxFoldMessages);
-    const summary = await summarize(env, existing?.summary ?? null, batch);
+    const summary = await summarize(env, sessionId, existing?.summary ?? null, batch);
     if (summary === null) return;
 
     const first = displaced[0];

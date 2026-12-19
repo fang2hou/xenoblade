@@ -5,7 +5,7 @@ export const OPENROUTER_TRANSCRIPTION_URL = "https://openrouter.ai/api/v1/audio/
 
 export interface TranscribeOptions {
   audio: Uint8Array;
-  /** File extension the provider reads the container from: `ogg`, `mp3`, `wav`, `m4a`, `webm`, `flac`, `aac`. */
+  /** File extension the provider reads the container from: `ogg`, `mp3`, `wav`, `flac`. */
   format: string;
   /** Budget for the call, in ms. */
   timeoutMs: number;
@@ -44,9 +44,9 @@ export async function transcribeAudio(
   config: Pick<ModelConfig, "id">,
   options: TranscribeOptions,
 ): Promise<TranscriptionResult> {
-  const apiKey = env.OPENROUTER_API_KEY?.trim();
+  const apiKey = env.OPENROUTER_TRANSCRIPTION_KEY?.trim();
   if (apiKey === undefined || apiKey === "")
-    throw new Error("OPENROUTER_API_KEY is not configured");
+    throw new Error("OPENROUTER_TRANSCRIPTION_KEY is not configured");
 
   const form = new FormData();
   form.set("model", config.id);

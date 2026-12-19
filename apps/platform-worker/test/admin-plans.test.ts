@@ -27,6 +27,7 @@ import { setBotSoul } from "../src/soul";
 import { createFirstPartyTools } from "../src/tools";
 import { createAdminTools, extractAdminOperations } from "../src/tools/admin-tools";
 import { createTestD1 } from "./helpers/d1";
+import { TEST_SESSION_ID } from "./helpers/session";
 
 vi.mock("ai", async (importOriginal) => {
   const actual = await importOriginal<typeof Ai>();
@@ -57,7 +58,8 @@ function makeEnv(db = createTestD1(), overrides: Partial<Env> = {}): Env {
   return {
     DB: db,
     INTERNAL_API_TOKEN: TOKEN,
-    OPENROUTER_API_KEY: "test-key",
+    COMMANDCODE_API_KEY: "test-key",
+    SESSION_ID_KEY: "test-session-key",
     ADMIN_GUILD_ID: GUILD_ID,
     ADMIN_OWNER_USER_ID: OWNER_ID,
     ...overrides,
@@ -455,7 +457,7 @@ describe("admin generation isolation, read-proxy continuation & budget accountin
     expect(system).not.toContain("POISONED_SOUL_INSTRUCTION");
     expect(system).not.toContain("POISONED_GUILD_MEMORY");
 
-    const tools = createFirstPartyTools(env, adminRequest(), 0);
+    const tools = createFirstPartyTools(env, adminRequest(), 0, TEST_SESSION_ID);
     expect(Object.keys(tools)).toEqual(
       expect.arrayContaining([
         "discord_api_read",
@@ -476,6 +478,7 @@ describe("admin generation isolation, read-proxy continuation & budget accountin
       env,
       adminRequest({ userId: OTHER_USER_ID, adminMode: false }),
       0,
+      TEST_SESSION_ID,
     );
     expect(Object.keys(nonAdminTools)).not.toContain("discord_api_read");
     expect(Object.keys(nonAdminTools)).not.toContain("admin_plan_batch");
@@ -516,14 +519,11 @@ describe("admin generation isolation, read-proxy continuation & budget accountin
     expect(normalCall?.timeout as number).toBeLessThanOrEqual(GENERATION_LIMITS.timeout.totalMs);
   });
 
-  it("clamps admin maxOutputTokens on Charm Hyper fallback model whose ceiling is 262,144", async () => {
+  it("clamps admin maxOutputTokens on the DeepSeek V4.1 Flash Fast fallback whose ceiling is 262,144", async () => {
     const db = createTestD1();
-    const env = {
-      ...makeEnv(db),
-      HYPER_API_KEY: "test-hyper-key",
-    } as Env;
+    const env = makeEnv(db);
     vi.mocked(generateText)
-      .mockRejectedValueOnce(new Error("economy unavailable"))
+      .mockRejectedValueOnce(new Error("primary unavailable"))
       .mockResolvedValueOnce({
         text: "Planned.",
         usage: { inputTokens: 10, outputTokens: 10, inputTokenDetails: {} },
@@ -531,7 +531,7 @@ describe("admin generation isolation, read-proxy continuation & budget accountin
         steps: [{}],
       } as unknown as Ai.GenerateTextResult<Ai.ToolSet, never, never>);
 
-    const res = await generate(env, adminRequest({ messageId: "m-admin-hyper-clamp" }));
+    const res = await generate(env, adminRequest({ messageId: "m-admin-fallback-clamp" }));
     expect(res.status).toBe("completed");
     expect(vi.mocked(generateText).mock.calls[0]?.[0]?.maxOutputTokens).toBe(327_680);
     expect(vi.mocked(generateText).mock.calls[1]?.[0]?.maxOutputTokens).toBe(262_144);

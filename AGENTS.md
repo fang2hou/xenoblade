@@ -34,7 +34,7 @@ Repository documentation always takes precedence over remembered summaries.
 
 Project-specific overrides:
 
-- Server-side Vercel AI SDK (`ai` + `@openrouter/ai-sdk-provider`) without Next.js — justified: the SDK's tool-calling loop and provider abstraction are heavily exercised (model chains with provider fallbacks, tool loops, MCP); nothing else from the Vercel stack is used or wanted.
+- Server-side Vercel AI SDK (`ai` + `@ai-sdk/openai-compatible`) without Next.js — justified: the SDK's tool-calling loop and provider abstraction are heavily exercised (model chains with provider fallbacks, tool loops, MCP); nothing else from the Vercel stack is used or wanted.
 - Raw fetch-handler Cloudflare Worker instead of a framework (Hono et al.) — pre-existing working service; introducing a framework is a decision change, not a refactor (see [ARCHITECTURE.md](./ARCHITECTURE.md)).
 
 ## Layout
@@ -42,7 +42,7 @@ Project-specific overrides:
 - `apps/platform-worker/` — Cloudflare Worker: `/internal/v1/*` routes, generation pipeline, tools, admin plan lifecycle, D1 access
 - `apps/discord-runtime/` — self-hosted discord.js gateway: triggers, auto-started threads, question/confirmation/admin cards, staged status, DM control plane
 - `packages/contracts/` — wire types for every Runtime↔Worker call, shared verbatim by both apps
-- `packages/ai/` — model chains per role (Charm Hyper & OpenRouter), system prompt composition, generation limits, output clamping
+- `packages/ai/` — model chains per role (Command Code Provider API; OpenRouter for speech-to-text only), per-conversation session ids, system prompt composition, generation limits, output clamping
 - `docs/adr/` — architecture decision records
 - `scripts/` — local deploy script
 - `deploy/` — docker-compose definition used on the gateway host
