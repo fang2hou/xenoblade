@@ -21,6 +21,7 @@ import {
 } from "../src/memory";
 import worker from "../src/index";
 import { createFailingD1, createTestD1 } from "./helpers/d1";
+import { sourceIn, readIn } from "./helpers/memory";
 
 const TOKEN = "test-internal-token";
 
@@ -43,7 +44,11 @@ const DELETE: GuildMemoryProposal = {
   key: "tone",
 };
 
-const CONFIRMED = { proposals: [SAVE, DELETE], updatedBy: "u9" };
+const CONFIRMED = {
+  proposals: [SAVE, DELETE],
+  updatedBy: "u9",
+  where: { scopeId: "g1", channelId: "c1" },
+};
 
 type GuildRow = {
   guild_id: string;
@@ -130,31 +135,52 @@ afterEach(() => {
 
 describe("getGuildMemory", () => {
   it("returns nothing for a guild without shared memory", async () => {
-    expect(await getGuildMemory(createTestD1(), "g1")).toEqual([]);
+    expect(await getGuildMemory(createTestD1(), "g1", readIn("g1"))).toEqual([]);
   });
 
   it("returns a guild's entries newest first, and only that guild's", async () => {
     const db = createTestD1();
-    await setGuildMemory(db, { guildId: "g1", category: "fact", key: "a", value: "1", now: 1 });
-    await setGuildMemory(db, { guildId: "g1", category: "fact", key: "b", value: "2", now: 3 });
-    await setGuildMemory(db, { guildId: "g2", category: "fact", key: "c", value: "3", now: 2 });
+    await setGuildMemory(db, {
+      guildId: "g1",
+      category: "fact",
+      key: "a",
+      value: "1",
+      now: 1,
+      source: sourceIn("g1"),
+    });
+    await setGuildMemory(db, {
+      guildId: "g1",
+      category: "fact",
+      key: "b",
+      value: "2",
+      now: 3,
+      source: sourceIn("g1"),
+    });
+    await setGuildMemory(db, {
+      guildId: "g2",
+      category: "fact",
+      key: "c",
+      value: "3",
+      now: 2,
+      source: sourceIn("g2"),
+    });
 
-    expect(await getGuildMemory(db, "g1")).toEqual([
+    expect(await getGuildMemory(db, "g1", readIn("g1"))).toEqual([
       { category: "fact", key: "b", value: "2", updatedAt: 3 },
       { category: "fact", key: "a", value: "1", updatedAt: 1 },
     ]);
-    expect(await getGuildMemory(db, "g2")).toEqual([
+    expect(await getGuildMemory(db, "g2", readIn("g2"))).toEqual([
       { category: "fact", key: "c", value: "3", updatedAt: 2 },
     ]);
   });
 
   it("reads the DM scope as empty without touching the table", async () => {
-    expect(await getGuildMemory(createFailingD1(), "dm")).toEqual([]);
+    expect(await getGuildMemory(createFailingD1(), "dm", readIn("dm"))).toEqual([]);
     expect(console.log).not.toHaveBeenCalled();
   });
 
   it("falls back to no shared memory when the table cannot be read", async () => {
-    expect(await getGuildMemory(createFailingD1(), "g1")).toEqual([]);
+    expect(await getGuildMemory(createFailingD1(), "g1", readIn("g1"))).toEqual([]);
     expect(console.log).toHaveBeenCalledWith(expect.stringContaining("guild_memory_read_error"));
   });
 });
@@ -169,6 +195,7 @@ describe("setGuildMemory", () => {
       value: "Tuesdays",
       updatedBy: "u1",
       now: 1_000,
+      source: sourceIn("g1"),
     });
     const outcome = await setGuildMemory(db, {
       guildId: "g1",
@@ -177,6 +204,7 @@ describe("setGuildMemory", () => {
       value: "Fridays",
       updatedBy: "u2",
       now: 2_000,
+      source: sourceIn("g1"),
     });
 
     expect(outcome).toBe("saved");
@@ -195,8 +223,22 @@ describe("setGuildMemory", () => {
 
   it("keeps one guild's entries apart from another's", async () => {
     const db = createTestD1();
-    await setGuildMemory(db, { guildId: "g1", category: "fact", key: "a", value: "1", now: 1 });
-    await setGuildMemory(db, { guildId: "g2", category: "fact", key: "a", value: "2", now: 1 });
+    await setGuildMemory(db, {
+      guildId: "g1",
+      category: "fact",
+      key: "a",
+      value: "1",
+      now: 1,
+      source: sourceIn("g1"),
+    });
+    await setGuildMemory(db, {
+      guildId: "g2",
+      category: "fact",
+      key: "a",
+      value: "2",
+      now: 1,
+      source: sourceIn("g2"),
+    });
 
     expect(await rows(db)).toEqual([
       expect.objectContaining({ guild_id: "g1", value: "1" }),
@@ -214,6 +256,7 @@ describe("setGuildMemory", () => {
       key: "new",
       value: "v",
       now: 1,
+      source: sourceIn("g1"),
     });
     const updated = await setGuildMemory(db, {
       guildId: "g1",
@@ -221,6 +264,7 @@ describe("setGuildMemory", () => {
       key: "k0",
       value: "updated",
       now: 2,
+      source: sourceIn("g1"),
     });
 
     expect(refused).toBe("memory_full");
@@ -236,7 +280,14 @@ describe("setGuildMemory", () => {
     await seedGuild(db, "g1", MAX_GUILD_MEMORY_ENTRIES);
 
     expect(
-      await setGuildMemory(db, { guildId: "g2", category: "fact", key: "new", value: "v", now: 1 }),
+      await setGuildMemory(db, {
+        guildId: "g2",
+        category: "fact",
+        key: "new",
+        value: "v",
+        now: 1,
+        source: sourceIn("g2"),
+      }),
     ).toBe("saved");
   });
 });
@@ -246,11 +297,18 @@ describe("clearGuildMemory", () => {
     const db = createTestD1();
     for (const guildId of ["g1", "g2"]) {
       for (const category of ["fact", "preference"] as const) {
-        await setGuildMemory(db, { guildId, category, key: "tone", value: "v", now: 1 });
+        await setGuildMemory(db, {
+          guildId,
+          category,
+          key: "tone",
+          value: "v",
+          now: 1,
+          source: sourceIn("g1"),
+        });
       }
     }
 
-    expect(await clearGuildMemory(db, { guildId: "g1", key: "tone" })).toBe(2);
+    expect(await clearGuildMemory(db, { guildId: "g1", key: "tone" }, readIn("g1"))).toBe(2);
     expect(await rows(db)).toEqual([
       expect.objectContaining({ guild_id: "g2", category: "fact" }),
       expect.objectContaining({ guild_id: "g2", category: "preference" }),
@@ -260,15 +318,26 @@ describe("clearGuildMemory", () => {
   it("restricts the deletion to one category", async () => {
     const db = createTestD1();
     for (const category of ["fact", "preference"] as const) {
-      await setGuildMemory(db, { guildId: "g1", category, key: "tone", value: "v", now: 1 });
+      await setGuildMemory(db, {
+        guildId: "g1",
+        category,
+        key: "tone",
+        value: "v",
+        now: 1,
+        source: sourceIn("g1"),
+      });
     }
 
-    expect(await clearGuildMemory(db, { guildId: "g1", category: "fact", key: "tone" })).toBe(1);
+    expect(
+      await clearGuildMemory(db, { guildId: "g1", category: "fact", key: "tone" }, readIn("g1")),
+    ).toBe(1);
     expect(await rows(db)).toEqual([expect.objectContaining({ category: "preference" })]);
   });
 
   it("reports zero when nothing matched", async () => {
-    expect(await clearGuildMemory(createTestD1(), { guildId: "g1", key: "ghost" })).toBe(0);
+    expect(
+      await clearGuildMemory(createTestD1(), { guildId: "g1", key: "ghost" }, readIn("g1")),
+    ).toBe(0);
   });
 });
 
@@ -277,8 +346,12 @@ describe("setUserMemoryWithinCap", () => {
     const db = createTestD1();
     const entry = { userId: "u1", category: "fact" as const, key: "pet" };
 
-    expect(await setUserMemoryWithinCap(db, { ...entry, value: "cat" })).toBe("saved");
-    expect(await setUserMemoryWithinCap(db, { ...entry, value: "dog" })).toBe("saved");
+    expect(
+      await setUserMemoryWithinCap(db, { ...entry, value: "cat", source: sourceIn("g1") }),
+    ).toBe("saved");
+    expect(
+      await setUserMemoryWithinCap(db, { ...entry, value: "dog", source: sourceIn("g1") }),
+    ).toBe("saved");
 
     const { results } = await db
       .prepare("SELECT key, value FROM user_memory WHERE user_id = 'u1'")
@@ -292,7 +365,13 @@ describe("setUserMemoryWithinCap", () => {
     await seedUser(db, "u1", 10, "preference");
 
     expect(
-      await setUserMemoryWithinCap(db, { userId: "u1", category: "fact", key: "new", value: "v" }),
+      await setUserMemoryWithinCap(db, {
+        userId: "u1",
+        category: "fact",
+        key: "new",
+        value: "v",
+        source: sourceIn("g1"),
+      }),
     ).toBe("memory_full");
     expect(
       await setUserMemoryWithinCap(db, {
@@ -300,6 +379,7 @@ describe("setUserMemoryWithinCap", () => {
         category: "preference",
         key: "k0",
         value: "updated",
+        source: sourceIn("g1"),
       }),
     ).toBe("saved");
 
@@ -315,7 +395,13 @@ describe("setUserMemoryWithinCap", () => {
     await clearUserMemory(db, { userId: "u1", category: "fact", key: "k0" });
 
     expect(
-      await setUserMemoryWithinCap(db, { userId: "u1", category: "fact", key: "new", value: "v" }),
+      await setUserMemoryWithinCap(db, {
+        userId: "u1",
+        category: "fact",
+        key: "new",
+        value: "v",
+        source: sourceIn("g1"),
+      }),
     ).toBe("saved");
     expect(await userEntryCount(db, "u1")).toBe(MAX_USER_MEMORY_ENTRIES + 1);
   });
@@ -325,7 +411,13 @@ describe("setUserMemoryWithinCap", () => {
     await seedUser(db, "u1", MAX_USER_MEMORY_ENTRIES);
 
     expect(
-      await setUserMemoryWithinCap(db, { userId: "u2", category: "fact", key: "new", value: "v" }),
+      await setUserMemoryWithinCap(db, {
+        userId: "u2",
+        category: "fact",
+        key: "new",
+        value: "v",
+        source: sourceIn("g1"),
+      }),
     ).toBe("saved");
   });
 });
@@ -433,6 +525,7 @@ describe("handleGuildMemoryApply", () => {
       key: "tone",
       value: "old",
       now: 1,
+      source: sourceIn("g1"),
     });
 
     const response = await handleGuildMemoryApply(db, CONFIRMED);

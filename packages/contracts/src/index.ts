@@ -452,16 +452,46 @@ export interface UserMemory {
   updatedAt: number;
 }
 
+/**
+ * The channel a memory operation runs in, as the source channel policy sees
+ * it (ADR-020): a write is tagged with this channel — a thread's parent for a
+ * thread — and a read returns only the entries whose source this channel may
+ * read. `sourceChannelIds` is the Runtime's resolution of the policy, as on a
+ * {@link GenerationRequest}.
+ */
+export interface MemoryWhere {
+  /** Guild id, or `"dm"`. */
+  scopeId: string;
+  channelId: string;
+  parentChannelId?: string | null;
+  sourceChannelIds?: string[];
+}
+
+/**
+ * A `/persona`, `/preference`, or `/memory` command. `where` is the channel
+ * the command ran in: `get` and the entries `set` and `clear` answer with are
+ * those this channel may read, and `set` tags its entry with it. `clear`
+ * removes the user's matching entries wherever they were written — removing
+ * shows nothing. Without `where`, no entry is answered, and a `set` writes an
+ * untagged entry, readable only where the policy opens the whole guild.
+ */
 export type MemoryRequest =
-  | { op: "get"; userId: string }
+  | { op: "get"; userId: string; where?: MemoryWhere }
   | {
       op: "set";
       userId: string;
       category: MemoryCategory;
       key: string;
       value: string;
+      where?: MemoryWhere;
     }
-  | { op: "clear"; userId: string; category?: MemoryCategory; key?: string };
+  | {
+      op: "clear";
+      userId: string;
+      category?: MemoryCategory;
+      key?: string;
+      where?: MemoryWhere;
+    };
 
 export type MemoryResponse =
   | { status: "ok"; memories: UserMemory[] }
@@ -516,6 +546,12 @@ export type GuildMemoryApplyRequest = {
   proposals: GuildMemoryProposal[];
   /** Id of the user who confirmed them; recorded as each entry's `updated_by`. */
   updatedBy: string;
+  /**
+   * The channel the confirmation card was posted in: saves are tagged with
+   * it, and deletes reach only entries it may read (ADR-020). Without it,
+   * saves are untagged and deletes reach nothing.
+   */
+  where?: MemoryWhere;
 };
 
 export type GuildMemoryApplyResponse =

@@ -15,9 +15,11 @@ import type {
   GuildMemoryApplyResponse,
   GuildMemoryCategory,
   GuildMemoryProposal,
+  MemoryWhere,
 } from "@xenoblade/contracts";
 
 import { applyGuildMemoryProposals } from "./ai-client";
+import { memoryWhereOf } from "./source-scope";
 import type { EnvConfig } from "./env";
 import { messages, type Messages } from "./i18n";
 import { resolveUiLanguageBounded } from "./language";
@@ -466,6 +468,17 @@ async function refuse(
  * Discord's 3-second interaction window; the outcome then edits the card in
  * place. Count-only logging — memory text never reaches the logs.
  */
+/** The channel the card sits in: saves are tagged with it, deletes reach what it may read (ADR-020). */
+function cardWhere(interaction: MessageComponentInteraction): { where?: MemoryWhere } {
+  const where = memoryWhereOf({
+    guildId: interaction.guildId,
+    guild: interaction.guild,
+    channelId: interaction.channelId,
+    channel: interaction.channel,
+  });
+  return where === undefined ? {} : { where };
+}
+
 export async function handleMemoryConfirmInteraction(
   interaction: MessageComponentInteraction,
   env: EnvConfig,
@@ -498,7 +511,11 @@ export async function handleMemoryConfirmInteraction(
   let response: GuildMemoryApplyResponse | null = null;
   try {
     response = await applyGuildMemoryProposals(
-      { proposals: entry.proposals, updatedBy: entry.userId },
+      {
+        proposals: entry.proposals,
+        updatedBy: entry.userId,
+        ...cardWhere(interaction),
+      },
       env.workerUrl,
       env.internalApiToken,
     );

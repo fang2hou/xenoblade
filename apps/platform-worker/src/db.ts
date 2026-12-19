@@ -11,6 +11,8 @@ import type {
   UserSettings,
 } from "@xenoblade/contracts";
 
+import type { MemoryReadFilter, MemorySource } from "./memory-scope";
+
 // ── Budget & session constants ────────────────────────────────────────────
 
 /** Tokens reserved per generation as a conservative budget hold. */
@@ -666,14 +668,32 @@ function toUserMemory(row: MemoryRow): UserMemory {
   };
 }
 
-/** Read every stored memory for a user, newest first. */
-export async function getUserMemory(db: D1Database, userId: string): Promise<UserMemory[]> {
+/**
+ * SQL predicate over a memory table's source columns, with a
+ * {@link MemoryReadFilter}'s `mode`, `scope`, and `channelIds` bound at the
+ * given positions. An untagged legacy entry passes only in `all` mode.
+ */
+function memoryReadableSql(mode: string, scope: string, channelIds: string): string {
+  return `(CASE ${mode}
+    WHEN 'all' THEN (source_scope = ${scope} OR source_scope IS NULL)
+    WHEN 'channels' THEN (source_scope = ${scope} AND source_channel_id IN (SELECT value FROM json_each(${channelIds})))
+    ELSE 0 END)`;
+}
+
+/** Read a user's stored memory that `readable` admits (ADR-020), newest first. */
+export async function getUserMemory(
+  db: D1Database,
+  userId: string,
+  readable: MemoryReadFilter,
+): Promise<UserMemory[]> {
   try {
     const { results } = await db
       .prepare(
-        "SELECT category, key, value, updated_at FROM user_memory WHERE user_id = ?1 ORDER BY updated_at DESC",
+        `SELECT category, key, value, updated_at FROM user_memory
+         WHERE user_id = ?1 AND ${memoryReadableSql("?2", "?3", "?4")}
+         ORDER BY updated_at DESC`,
       )
-      .bind(userId)
+      .bind(userId, readable.mode, readable.scope, readable.channelIds)
       .all<MemoryRow>();
     return (results ?? []).map(toUserMemory);
   } catch (error) {
@@ -682,20 +702,39 @@ export async function getUserMemory(db: D1Database, userId: string): Promise<Use
   }
 }
 
-/** Upsert a single memory entry (created_at set on insert, updated_at always). */
+/**
+ * Upsert a single memory entry (created_at set on insert, updated_at always),
+ * tagged with where it was written; an update moves the tag along with the
+ * value.
+ */
 export async function setUserMemory(
   db: D1Database,
-  entry: { userId: string; category: MemoryCategory; key: string; value: string },
+  entry: {
+    userId: string;
+    category: MemoryCategory;
+    key: string;
+    value: string;
+    source: MemorySource | null;
+  },
 ): Promise<void> {
   const now = Date.now();
   await db
     .prepare(
-      `INSERT INTO user_memory (user_id, category, key, value, created_at, updated_at)
-       VALUES (?1, ?2, ?3, ?4, ?5, ?5)
+      `INSERT INTO user_memory (user_id, category, key, value, created_at, updated_at, source_scope, source_channel_id)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?5, ?6, ?7)
        ON CONFLICT(user_id, category, key) DO UPDATE SET
-         value = excluded.value, updated_at = excluded.updated_at`,
+         value = excluded.value, updated_at = excluded.updated_at,
+         source_scope = excluded.source_scope, source_channel_id = excluded.source_channel_id`,
     )
-    .bind(entry.userId, entry.category, entry.key, entry.value, now)
+    .bind(
+      entry.userId,
+      entry.category,
+      entry.key,
+      entry.value,
+      now,
+      entry.source?.scope ?? null,
+      entry.source?.channelId ?? null,
+    )
     .run();
 }
 
@@ -718,13 +757,19 @@ export const MAX_USER_MEMORY_ENTRIES = 50;
  */
 export async function setUserMemoryWithinCap(
   db: D1Database,
-  entry: { userId: string; category: GuildMemoryCategory; key: string; value: string },
+  entry: {
+    userId: string;
+    category: GuildMemoryCategory;
+    key: string;
+    value: string;
+    source: MemorySource | null;
+  },
 ): Promise<MemorySaveOutcome> {
   const now = Date.now();
   const res = await db
     .prepare(
-      `INSERT INTO user_memory (user_id, category, key, value, created_at, updated_at)
-       SELECT ?1, ?2, ?3, ?4, ?5, ?5
+      `INSERT INTO user_memory (user_id, category, key, value, created_at, updated_at, source_scope, source_channel_id)
+       SELECT ?1, ?2, ?3, ?4, ?5, ?5, ?7, ?8
        WHERE EXISTS (
          SELECT 1 FROM user_memory WHERE user_id = ?1 AND category = ?2 AND key = ?3
        ) OR (
@@ -732,9 +777,19 @@ export async function setUserMemoryWithinCap(
          WHERE user_id = ?1 AND category IN ('fact', 'preference')
        ) < ?6
        ON CONFLICT(user_id, category, key) DO UPDATE SET
-         value = excluded.value, updated_at = excluded.updated_at`,
+         value = excluded.value, updated_at = excluded.updated_at,
+         source_scope = excluded.source_scope, source_channel_id = excluded.source_channel_id`,
     )
-    .bind(entry.userId, entry.category, entry.key, entry.value, now, MAX_USER_MEMORY_ENTRIES)
+    .bind(
+      entry.userId,
+      entry.category,
+      entry.key,
+      entry.value,
+      now,
+      MAX_USER_MEMORY_ENTRIES,
+      entry.source?.scope ?? null,
+      entry.source?.channelId ?? null,
+    )
     .run();
   return res.meta.changes > 0 ? "saved" : "memory_full";
 }
@@ -769,24 +824,36 @@ export async function clearUserMemory(
 
 /**
  * Delete a user's fact and preference entries by key — in one of the two
- * categories, or in both when `category` is omitted. Persona entries are never
- * touched: only the `/persona` command manages them. Returns the number of
- * rows deleted.
+ * categories, or in both when `category` is omitted — among those `readable`
+ * admits, so the count never tells of an entry the channel may not read.
+ * Persona entries are never touched: only the `/persona` command manages
+ * them. Returns the number of rows deleted.
  */
 export async function clearUserMemoryEntries(
   db: D1Database,
   entry: { userId: string; category?: GuildMemoryCategory; key: string },
+  readable: MemoryReadFilter,
 ): Promise<number> {
+  const visible = memoryReadableSql("?3", "?4", "?5");
   const stmt =
     entry.category === undefined
       ? db
           .prepare(
-            "DELETE FROM user_memory WHERE user_id = ?1 AND category IN ('fact', 'preference') AND key = ?2",
+            `DELETE FROM user_memory WHERE user_id = ?1 AND category IN ('fact', 'preference') AND key = ?2 AND ${visible}`,
           )
-          .bind(entry.userId, entry.key)
+          .bind(entry.userId, entry.key, readable.mode, readable.scope, readable.channelIds)
       : db
-          .prepare("DELETE FROM user_memory WHERE user_id = ?1 AND category = ?2 AND key = ?3")
-          .bind(entry.userId, entry.category, entry.key);
+          .prepare(
+            `DELETE FROM user_memory WHERE user_id = ?1 AND key = ?2 AND ${visible} AND category = ?6`,
+          )
+          .bind(
+            entry.userId,
+            entry.key,
+            readable.mode,
+            readable.scope,
+            readable.channelIds,
+            entry.category,
+          );
   const res = await stmt.run();
   return res.meta.changes;
 }
@@ -804,19 +871,25 @@ type GuildMemoryRow = {
 };
 
 /**
- * Read a guild's shared memory, newest first. The DM scope owns no shared
- * memory, so it always reads as empty. Fail-safe: any D1 error logs and
- * returns `[]`, leaving the generation without shared memory instead of
- * failing it.
+ * Read a guild's shared memory that `readable` admits (ADR-020), newest
+ * first. The DM scope owns no shared memory, so it always reads as empty.
+ * Fail-safe: any D1 error logs and returns `[]`, leaving the generation
+ * without shared memory instead of failing it.
  */
-export async function getGuildMemory(db: D1Database, guildId: string): Promise<GuildMemory[]> {
+export async function getGuildMemory(
+  db: D1Database,
+  guildId: string,
+  readable: MemoryReadFilter,
+): Promise<GuildMemory[]> {
   if (guildId === DM_SCOPE) return [];
   try {
     const { results } = await db
       .prepare(
-        "SELECT category, key, value, updated_at FROM guild_memory WHERE guild_id = ?1 ORDER BY updated_at DESC",
+        `SELECT category, key, value, updated_at FROM guild_memory
+         WHERE guild_id = ?1 AND ${memoryReadableSql("?2", "?3", "?4")}
+         ORDER BY updated_at DESC`,
       )
-      .bind(guildId)
+      .bind(guildId, readable.mode, readable.scope, readable.channelIds)
       .all<GuildMemoryRow>();
     return (results ?? []).map((row) => ({
       category: row.category,
@@ -846,19 +919,23 @@ export async function setGuildMemory(
     value: string;
     updatedBy?: string;
     now: number;
+    /** Where the entry was confirmed; an update moves the tag with the value. */
+    source: MemorySource | null;
   },
 ): Promise<MemorySaveOutcome> {
   const res = await db
     .prepare(
-      `INSERT INTO guild_memory (guild_id, category, key, value, updated_by, created_at, updated_at)
-       SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?6
+      `INSERT INTO guild_memory (guild_id, category, key, value, updated_by, created_at, updated_at, source_scope, source_channel_id)
+       SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?6, ?8, ?9
        WHERE EXISTS (
          SELECT 1 FROM guild_memory WHERE guild_id = ?1 AND category = ?2 AND key = ?3
        ) OR (SELECT COUNT(*) FROM guild_memory WHERE guild_id = ?1) < ?7
        ON CONFLICT(guild_id, category, key) DO UPDATE SET
          value = excluded.value,
          updated_by = excluded.updated_by,
-         updated_at = excluded.updated_at`,
+         updated_at = excluded.updated_at,
+         source_scope = excluded.source_scope,
+         source_channel_id = excluded.source_channel_id`,
     )
     .bind(
       entry.guildId,
@@ -868,6 +945,8 @@ export async function setGuildMemory(
       entry.updatedBy ?? null,
       entry.now,
       MAX_GUILD_MEMORY_ENTRIES,
+      entry.source?.scope ?? null,
+      entry.source?.channelId ?? null,
     )
     .run();
   return res.meta.changes > 0 ? "saved" : "memory_full";
@@ -875,20 +954,32 @@ export async function setGuildMemory(
 
 /**
  * Delete a guild's shared-memory entries by key — in one category, or in both
- * when `category` is omitted. Returns the number of rows deleted.
+ * when `category` is omitted — among those `readable` admits. Returns the
+ * number of rows deleted.
  */
 export async function clearGuildMemory(
   db: D1Database,
   entry: { guildId: string; category?: GuildMemoryCategory; key: string },
+  readable: MemoryReadFilter,
 ): Promise<number> {
+  const visible = memoryReadableSql("?3", "?4", "?5");
   const stmt =
     entry.category === undefined
       ? db
-          .prepare("DELETE FROM guild_memory WHERE guild_id = ?1 AND key = ?2")
-          .bind(entry.guildId, entry.key)
+          .prepare(`DELETE FROM guild_memory WHERE guild_id = ?1 AND key = ?2 AND ${visible}`)
+          .bind(entry.guildId, entry.key, readable.mode, readable.scope, readable.channelIds)
       : db
-          .prepare("DELETE FROM guild_memory WHERE guild_id = ?1 AND category = ?2 AND key = ?3")
-          .bind(entry.guildId, entry.category, entry.key);
+          .prepare(
+            `DELETE FROM guild_memory WHERE guild_id = ?1 AND key = ?2 AND ${visible} AND category = ?6`,
+          )
+          .bind(
+            entry.guildId,
+            entry.key,
+            readable.mode,
+            readable.scope,
+            readable.channelIds,
+            entry.category,
+          );
   const res = await stmt.run();
   return res.meta.changes;
 }

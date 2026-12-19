@@ -23,6 +23,7 @@ import { setGuildMemory, setUserMemory } from "../src/db";
 import { handleGuildMemoryApply } from "../src/memory";
 import { DEFAULT_SOUL, formatSoulSegment, handleSoulApply, setBotSoul } from "../src/soul";
 import { createTestD1 } from "./helpers/d1";
+import { sourceIn } from "./helpers/memory";
 
 vi.mock("ai", async (importOriginal) => {
   const actual = await importOriginal<typeof Ai>();
@@ -462,8 +463,15 @@ describe("generate guild memory", () => {
       key: "release day",
       value: "Fridays",
       now: 1,
+      source: sourceIn("g1"),
     });
-    await setUserMemory(env.DB, { userId: "u1", category: "fact", key: "pet", value: "cat" });
+    await setUserMemory(env.DB, {
+      userId: "u1",
+      category: "fact",
+      key: "pet",
+      value: "cat",
+      source: sourceIn("g1"),
+    });
     stubModel();
     queries.length = 0;
 
@@ -490,9 +498,22 @@ describe("generate guild memory", () => {
       key: "release day",
       value: "Fridays",
       now: 1,
+      source: sourceIn("g1"),
     });
-    await setUserMemory(env.DB, { userId: "u1", category: "fact", key: "pet", value: "cat" });
-    await setUserMemory(env.DB, { userId: "u2", category: "fact", key: "tea", value: "oolong" });
+    await setUserMemory(env.DB, {
+      userId: "u1",
+      category: "fact",
+      key: "pet",
+      value: "cat",
+      source: sourceIn("g1"),
+    });
+    await setUserMemory(env.DB, {
+      userId: "u2",
+      category: "fact",
+      key: "tea",
+      value: "oolong",
+      source: sourceIn("g1"),
+    });
     stubModel();
 
     await generate(env, request({ userDisplayName: "Alice" }));
@@ -524,8 +545,15 @@ describe("generate guild memory", () => {
       key: "release day",
       value: "Fridays",
       now: 1,
+      source: sourceIn("g1"),
     });
-    await setUserMemory(env.DB, { userId: "u1", category: "fact", key: "pet", value: "cat" });
+    await setUserMemory(env.DB, {
+      userId: "u1",
+      category: "fact",
+      key: "pet",
+      value: "cat",
+      source: sourceIn("dm", "42"),
+    });
     stubModel();
     queries.length = 0;
 
@@ -1179,7 +1207,13 @@ describe("generate log hygiene", () => {
     "logs no reply text, memory content, or provider error text from %s generation",
     async (_case, scope) => {
       const env = makeEnv([{ id: "test/failing" }, { id: "test/primary" }]);
-      await setUserMemory(env.DB, { userId: "u1", category: "fact", key: "pet", value: PRIVATE });
+      await setUserMemory(env.DB, {
+        userId: "u1",
+        category: "fact",
+        key: "pet",
+        value: PRIVATE,
+        source: sourceIn("g1"),
+      });
       const failure = new APICallError({
         message: `provider rejected the prompt about ${PRIVATE}`,
         url: "https://provider.invalid/v1/chat",

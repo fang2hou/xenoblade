@@ -74,6 +74,7 @@ import {
   formatSourcesBlock,
 } from "./prompt";
 import { recordBotTurn } from "./history-index";
+import { memoryReadFilter } from "./memory-scope";
 import { createFirstPartyTools } from "./tools";
 import {
   extractAdminOperations,
@@ -628,7 +629,7 @@ async function runGenerationPipeline(
 
   let persona: string | undefined;
   try {
-    const memories = await getUserMemory(env.DB, req.userId);
+    const memories = await getUserMemory(env.DB, req.userId, memoryReadFilter(req));
     persona = formatMemoryBlock(memories);
   } catch (error) {
     console.log(JSON.stringify({ event: "memory_read_error", error: String(error) }));
@@ -640,7 +641,9 @@ async function runGenerationPipeline(
     ? ADMIN_GUIDANCE
     : formatSoulSegment((await getBotSoul(env.DB, req.scopeId)).content);
   const guildMemory =
-    adminSession || req.scopeId === DM_SCOPE ? [] : await getGuildMemory(env.DB, req.scopeId);
+    adminSession || req.scopeId === DM_SCOPE
+      ? []
+      : await getGuildMemory(env.DB, req.scopeId, memoryReadFilter(req));
   const system = composeSystemPrompt({
     safety: SAFETY_SYSTEM,
     base: MEMORY_GUIDANCE,

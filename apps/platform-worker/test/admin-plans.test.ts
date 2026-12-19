@@ -27,6 +27,7 @@ import { setBotSoul } from "../src/soul";
 import { createFirstPartyTools } from "../src/tools";
 import { createAdminTools, extractAdminOperations } from "../src/tools/admin-tools";
 import { createTestD1 } from "./helpers/d1";
+import { sourceIn } from "./helpers/memory";
 import { TEST_SESSION_ID } from "./helpers/session";
 
 vi.mock("ai", async (importOriginal) => {
@@ -433,12 +434,14 @@ describe("admin generation isolation, read-proxy continuation & budget accountin
       value: "POISONED_GUILD_MEMORY",
       updatedBy: OTHER_USER_ID,
       now: Date.now(),
+      source: sourceIn(GUILD_ID),
     });
     await setUserMemory(db, {
       userId: OWNER_ID,
       category: "preference",
       key: "style",
       value: "OWNER_PERSONAL_PREF",
+      source: sourceIn(GUILD_ID, PRIVATE_CHANNEL_ID),
     });
     const env = makeEnv(db);
 

@@ -52,6 +52,7 @@ function readMigrations(): string {
     "0013_conversation_summaries.sql",
     "0014_drop_guild_and_bot_config.sql",
     "0015_audio_transcripts.sql",
+    "0016_memory_source_channel.sql",
   ];
   return names.map((name) => readFileSync(new URL(name, dir), "utf8")).join("\n");
 }
