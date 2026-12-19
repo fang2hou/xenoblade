@@ -51,20 +51,26 @@ const DEFAULT_CHAINS: Record<ModelRole, ModelConfig[]> = {
   transcription: [{ id: "microsoft/mai-transcribe-2.5" }],
 };
 
+/**
+ * Chat generation budget. `stepMs` bounds one model step (the model call and
+ * the tools it calls) and only catches a stall: a run whose steps keep
+ * finishing goes on until the Worker's chain deadline closes it with a final
+ * answer.
+ */
 export const GENERATION_LIMITS = {
   maxOutputTokens: 163_840,
-  timeout: { totalMs: 60_000, firstChunkMs: 15_000, chunkMs: 5_000 },
+  timeout: { stepMs: 90_000 },
 } as const;
 
 /**
  * Elevated generation budget for owner-only server administration sessions,
  * which combine DeepSeek reasoning with bulk planning tool calls. No short
  * per-step timeout is imposed because a single reasoning + batch-planning step
- * routinely takes 50–90s.
+ * routinely takes 50–90s, so its stall bound is longer than a chat step's.
  */
 export const ADMIN_GENERATION_LIMITS = {
   maxOutputTokens: 327_680,
-  timeout: { totalMs: 120_000 },
+  timeout: { stepMs: 150_000 },
 } as const;
 
 /**

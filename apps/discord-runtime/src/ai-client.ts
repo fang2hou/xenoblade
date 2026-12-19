@@ -36,16 +36,18 @@ import type {
  * Timeout for Worker generation calls. The Worker tries each model of the
  * chain in turn, each bounded by its own attempt timeout, while the staged
  * status keeps escalating up to 90s — the client must outlast the whole
- * chain, not a single attempt. The Worker caps that chain at 135s, so its
+ * chain, not a single attempt. The Worker caps that chain at 240s, so its
  * structured answer arrives before this fires.
  */
-export const GENERATION_TIMEOUT_MS = 150_000;
+export const GENERATION_TIMEOUT_MS = 255_000;
 /**
- * Extended timeout for owner-only server administration turns, sitting 15s
- * above the Worker's 180s `ADMIN_CHAIN_DEADLINE_MS` so bulk planning replies
- * settle cleanly before the HTTP client aborts.
+ * Extended timeout for owner-only server administration turns, sitting 10s
+ * above the Worker's 285s `ADMIN_CHAIN_DEADLINE_MS` so bulk planning replies
+ * settle cleanly before the HTTP client aborts. Both stay under the 300s
+ * Node's fetch waits for response headers by default, which would otherwise
+ * cut the call first.
  */
-export const ADMIN_GENERATION_TIMEOUT_MS = 195_000;
+export const ADMIN_GENERATION_TIMEOUT_MS = 295_000;
 /** Timeout for short Worker control-plane calls. */
 const CONTROL_TIMEOUT_MS = 15_000;
 /** Timeout for one history ingest request; a slow Worker must not hold back the buffer for long. Shutdown waits at least this long for a flush in flight. */

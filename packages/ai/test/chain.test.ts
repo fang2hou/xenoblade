@@ -92,6 +92,42 @@ describe("runChain", () => {
     await expect(runChain(options({ chain: [] }))).rejects.toThrow("deadline");
   });
 
+  it("surfaces the last attempt's own failure when the budget runs out before the fallback", async () => {
+    vi.useFakeTimers();
+    const rejection = new Error("400 rejected");
+    const pending = runChain(
+      options({
+        deadlineAt: Date.now() + 10_000,
+        minAttemptMs: 5_000,
+        pauseMs: 3_000,
+        attempt: async () => {
+          await new Promise<void>((resolve) => setTimeout(resolve, 6_000));
+          throw rejection;
+        },
+      }),
+    );
+    const settled = pending.catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(9_000);
+    expect(await settled).toBe(rejection);
+  });
+
+  it("surfaces a ChainNext reason when the budget runs out before the fallback", async () => {
+    vi.useFakeTimers();
+    const pending = runChain(
+      options({
+        deadlineAt: Date.now() + 10_000,
+        minAttemptMs: 5_000,
+        attempt: async () => {
+          await new Promise<void>((resolve) => setTimeout(resolve, 6_000));
+          throw new ChainNext(new Error("empty"));
+        },
+      }),
+    );
+    const settled = pending.catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(await settled).toMatchObject({ message: "empty" });
+  });
+
   it("pauses between a failed attempt and the next model", async () => {
     vi.useFakeTimers();
     let second = false;

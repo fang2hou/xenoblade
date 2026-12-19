@@ -1,3 +1,5 @@
+import { APICallError, DownloadError, RetryError } from "ai";
+
 import type { ModelConfig } from "./index";
 
 export interface ChainAttempt {
@@ -29,7 +31,11 @@ export interface RunChainOptions<T> {
   deadlineAt: number;
   /** Least remaining budget still worth starting an attempt with. */
   minAttemptMs: number;
-  /** Error to throw when the budget runs out before an attempt can start. */
+  /**
+   * Error to throw when the budget runs out before any attempt failed. Once
+   * one has, its own error is thrown instead: the deadline only cut off the
+   * fallback, and a provider rejection must not read as a timeout.
+   */
   deadlineError: () => Error;
   /** Pause before the next model after a failed attempt. */
   pauseMs?: number;
@@ -51,10 +57,13 @@ export async function runChain<T>(
   options: RunChainOptions<T>,
 ): Promise<{ value: T; config: ModelConfig; index: number }> {
   const { chain } = options;
+  let lastFailure: { error: unknown } | undefined;
+  const outOfBudget = () =>
+    lastFailure === undefined ? options.deadlineError() : lastFailure.error;
   for (const [index, config] of chain.entries()) {
     const startedAt = Date.now();
     const remainingMs = options.deadlineAt - startedAt;
-    if (remainingMs < options.minAttemptMs) throw options.deadlineError();
+    if (remainingMs < options.minAttemptMs) throw outOfBudget();
     const attempt: ChainAttempt = {
       config,
       index,
@@ -66,8 +75,10 @@ export async function runChain<T>(
     } catch (error) {
       if (error instanceof ChainNext) {
         if (attempt.isLast) throw error.reason;
+        lastFailure = { error: error.reason };
         continue;
       }
+      lastFailure = { error };
       options.onFailure?.({ attempt, error, durationMs: Date.now() - startedAt });
       if (options.isFatal?.(error) === true || attempt.isLast) throw error;
       if (options.pauseMs !== undefined && options.pauseMs > 0) {
@@ -75,5 +86,37 @@ export async function runChain<T>(
       }
     }
   }
-  throw options.deadlineError();
+  throw outOfBudget();
+}
+
+/** Content-free description of a failed model call, for logs. */
+export interface FailureDescription {
+  /** The error's name, e.g. `AI_APICallError` or `TimeoutError`. */
+  error: string;
+  /** HTTP status of the provider response or of a failed download, when there was one. */
+  statusCode?: number;
+  /** The name of the last underlying error when the SDK gave up after retries. */
+  cause?: string;
+}
+
+/**
+ * Name and HTTP status of a failed model call, unwrapping the SDK's
+ * `RetryError` so a retried 5xx or 429 still shows its status. Never the
+ * message: a provider may echo request content in it.
+ */
+export function describeFailure(error: unknown): FailureDescription {
+  const inner = RetryError.isInstance(error) ? error.lastError : error;
+  const statusCode =
+    APICallError.isInstance(inner) || DownloadError.isInstance(inner)
+      ? inner.statusCode
+      : undefined;
+  return {
+    error: errorName(error),
+    ...(statusCode === undefined ? {} : { statusCode }),
+    ...(inner === error ? {} : { cause: errorName(inner) }),
+  };
+}
+
+function errorName(error: unknown): string {
+  return error instanceof Error || error instanceof DOMException ? error.name : typeof error;
 }

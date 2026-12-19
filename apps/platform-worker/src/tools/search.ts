@@ -36,6 +36,28 @@ type SearchOutput =
 
 type AnswerOutput = { answer: string | null; error?: string };
 
+/**
+ * Web lookups (`web_search` and `web_answer` together) one generation may
+ * make. Shared by both tools and read by the generation's per-step budget note.
+ */
+export interface WebSearchBudget {
+  remaining: number;
+}
+
+/** Returned instead of a lookup once the turn's web budget is spent. */
+const BUDGET_SPENT = "search_budget_spent: answer from what you already have";
+
+/** Spend one lookup; false once the budget is gone. */
+function spend(budget: WebSearchBudget | undefined): boolean {
+  if (budget === undefined) return true;
+  if (budget.remaining <= 0) {
+    console.log(JSON.stringify({ event: "web_budget_spent" }));
+    return false;
+  }
+  budget.remaining -= 1;
+  return true;
+}
+
 // ── Tool factory ───────────────────────────────────────────────────────────
 
 /**
@@ -46,7 +68,7 @@ type AnswerOutput = { answer: string | null; error?: string };
  * fails, they return a structured error object so the model can degrade
  * gracefully — no tool failure is fatal.
  */
-export function createSearchTools(env: Env): ToolSet {
+export function createSearchTools(env: Env, budget?: WebSearchBudget): ToolSet {
   return {
     /**
      * Search the web and return the top 5 results with title, URL, and a
@@ -63,6 +85,7 @@ export function createSearchTools(env: Env): ToolSet {
         error: code === "invalid_input" ? "invalid_input" : "Search request failed",
       }),
       execute: async ({ query }): Promise<SearchOutput> => {
+        if (!spend(budget)) return { results: [], error: BUDGET_SPENT };
         const url =
           "https://api.search.brave.com/res/v1/web/search" +
           `?q=${encodeURIComponent(query)}&count=5`;
@@ -108,6 +131,7 @@ export function createSearchTools(env: Env): ToolSet {
         error: code === "invalid_input" ? "invalid_input" : "Answer request failed",
       }),
       execute: async ({ query }): Promise<AnswerOutput> => {
+        if (!spend(budget)) return { answer: null, error: BUDGET_SPENT };
         const response = await fetch("https://api.search.brave.com/res/v1/chat/completions", {
           method: "POST",
           headers: {

@@ -18,7 +18,7 @@ import type {
   SoulProposal,
 } from "@xenoblade/contracts";
 
-import { containsLeakedToolMarkup, generate } from "../src/generation";
+import { containsLeakedToolMarkup, generate, planStep } from "../src/generation";
 import { setGuildMemory, setUserMemory } from "../src/db";
 import { handleGuildMemoryApply } from "../src/memory";
 import { DEFAULT_SOUL, formatSoulSegment, handleSoulApply, setBotSoul } from "../src/soul";
@@ -1128,7 +1128,7 @@ describe("generate tool loop", () => {
 
 /** Drive the pipeline through every hang and pause it waits on (fake timers), then read its answer. */
 async function settleRun(run: Promise<GenerationResult>): Promise<GenerationResult> {
-  await vi.advanceTimersByTimeAsync(200_000);
+  await vi.advanceTimersByTimeAsync(300_000);
   return run;
 }
 
@@ -1199,9 +1199,11 @@ describe("generate log hygiene", () => {
           event: "attempt_failed",
           messageId: "m1",
           model: "test/failing",
+          index: 0,
           retryable: false,
           error: failure.name,
           statusCode: 502,
+          durationMs: 0,
         },
       ]);
       // The completion is a length and counts, never a preview.
@@ -1225,9 +1227,19 @@ describe("generate log hygiene", () => {
         event: "attempt_failed",
         messageId: "m1",
         model: "test/only",
+        index: 0,
         retryable: false,
         error: "Error",
+        durationMs: 0,
       },
+    ]);
+    expect(loggedEvents().filter((event) => event.event === "generation_failed")).toEqual([
+      expect.objectContaining({
+        model: "test/only",
+        error: "Error",
+        code: "Error",
+        attemptsFailed: 1,
+      }),
     ]);
     expect(JSON.stringify(loggedEvents())).not.toContain(PRIVATE);
   });
@@ -1242,27 +1254,74 @@ describe("generate chain deadline", () => {
     vi.useRealTimers();
   });
 
-  it("gives every attempt only the time the chain has left, and still answers in time", async () => {
-    const env = makeEnv([{ id: "test/a" }, { id: "test/b" }, { id: "test/c" }]);
-    const timeouts: number[] = [];
-    // Each attempt hangs for its whole timeout and then times out, as the SDK does.
-    vi.mocked(generateText).mockImplementation(async ({ timeout }) => {
-      const ms = typeof timeout === "number" ? timeout : 0;
-      timeouts.push(ms);
-      await hang(ms);
-      throw new DOMException(`timeout of ${ms}ms exceeded`, "TimeoutError");
+  it("ends a stalled attempt by its step timer and answers from the next model", async () => {
+    const env = makeEnv([{ id: "test/a" }, { id: "test/b" }]);
+    const timeouts: unknown[] = [];
+    vi.mocked(generateText)
+      .mockImplementationOnce(async ({ timeout }) => {
+        timeouts.push(timeout);
+        await hang(90_000);
+        throw new DOMException("Step timeout of 90000ms exceeded", "TimeoutError");
+      })
+      .mockImplementationOnce(async ({ timeout }) => {
+        timeouts.push(timeout);
+        return {
+          text: "From the fallback.",
+          usage: { inputTokens: 1, outputTokens: 1, inputTokenDetails: {} },
+          toolResults: [],
+          steps: [{}],
+        } as unknown as Ai.GenerateTextResult<Ai.ToolSet, never, never>;
+      });
+
+    const result = await settleRun(generate(env, request()));
+
+    // A stall bound per step, never a total that would cut a healthy run.
+    expect(timeouts).toEqual([{ stepMs: 90_000 }, { stepMs: 90_000 }]);
+    expect(result).toMatchObject({ status: "completed", reply: "From the fallback." });
+  });
+
+  it("closes a run that keeps making progress with a final answer instead of killing it", async () => {
+    const env = makeEnv([{ id: "test/a" }, { id: "test/b" }]);
+    const choices: Array<string | undefined> = [];
+    const notes: string[] = [];
+    // Steps of 40s that keep calling tools until the pipeline forbids them.
+    vi.mocked(generateText).mockImplementationOnce(async ({ prepareStep, messages }) => {
+      let history = messages ?? [];
+      for (let stepNumber = 0; ; stepNumber += 1) {
+        const plan = await prepareStep?.({
+          stepNumber,
+          messages: history,
+          steps: [],
+          model: undefined as never,
+        } as never);
+        history = plan?.messages ?? history;
+        const last = history.at(-1);
+        notes.push(typeof last?.content === "string" ? last.content : "");
+        choices.push(plan?.toolChoice as string | undefined);
+        if (plan?.toolChoice === "none") break;
+        await hang(40_000);
+      }
+      return {
+        text: "Answer from what was gathered.",
+        usage: { inputTokens: 1, outputTokens: 1, inputTokenDetails: {} },
+        toolResults: [],
+        steps: choices.map(() => ({})),
+      } as unknown as Ai.GenerateTextResult<Ai.ToolSet, never, never>;
     });
 
     const result = await settleRun(generate(env, request()));
 
-    // 135s budget: 60s + 3s pause + 60s + 3s pause leaves 9s for the last model.
-    expect(timeouts).toEqual([60_000, 60_000, 9_000]);
-    expect(result).toMatchObject({ status: "error", code: "TimeoutError", retryable: true });
-    // The Worker answers at its deadline, 15s before the Runtime would give up.
-    expect(await recordedRun(env.DB)).toEqual({ status: "timeout", total_duration_ms: 135_000 });
-    // Model attribution must reflect the fallback model that actually timed out, not the primary.
-    const row = await env.DB.prepare("SELECT model FROM interactions").first<{ model: string }>();
-    expect(row?.model).toBe("test/c");
+    expect(generateText).toHaveBeenCalledTimes(1);
+    expect(result).toMatchObject({ status: "completed", reply: "Answer from what was gathered." });
+    // 240s chain, 60s kept for the answer: tools at 0, 40, 80, 120, 160s; the 200s step answers.
+    expect(choices).toEqual([undefined, undefined, undefined, undefined, undefined, "none"]);
+    expect(notes[0]).toMatch(
+      /^\[Turn budget: about 180s left for tools, 11 tool rounds, 4 web lookups\./,
+    );
+    expect(notes.at(-1)).toContain("Answer the user now");
+    expect(loggedEvents().filter((event) => event.event === "final_step_forced")).toEqual([
+      expect.objectContaining({ stepNumber: 5, leftMs: 40_000 }),
+    ]);
   });
 
   it("cuts off an attempt that outlives the chain's deadline", async () => {
@@ -1270,7 +1329,7 @@ describe("generate chain deadline", () => {
     // A tool that ignores its abort signal keeps the first attempt hanging
     // far beyond both its own timeout and the chain's deadline.
     vi.mocked(generateText).mockImplementationOnce(async () => {
-      await hang(300_000);
+      await hang(400_000);
       throw new Error("never reached");
     });
 
@@ -1283,29 +1342,48 @@ describe("generate chain deadline", () => {
       code: "GenerationDeadlineError",
       retryable: true,
     });
-    expect(await recordedRun(env.DB)).toEqual({ status: "timeout", total_duration_ms: 135_000 });
+    expect(await recordedRun(env.DB)).toEqual({ status: "timeout", total_duration_ms: 240_000 });
   });
 
   it("gives up instead of starting an attempt the chain has no time for", async () => {
     const env = makeEnv([{ id: "test/a" }, { id: "test/b" }]);
     // The first attempt outlives its own timeout.
     vi.mocked(generateText).mockImplementationOnce(async () => {
-      await hang(131_000);
-      throw new Error("hung");
+      await hang(234_000);
+      throw new DOMException("timeout exceeded", "TimeoutError");
     });
 
     const result = await settleRun(generate(env, request()));
 
     expect(generateText).toHaveBeenCalledTimes(1);
-    expect(result).toMatchObject({
-      status: "error",
-      code: "GenerationDeadlineError",
-      retryable: true,
-    });
-    expect(await recordedRun(env.DB)).toEqual({ status: "timeout", total_duration_ms: 134_000 });
+    expect(result).toMatchObject({ status: "error", code: "TimeoutError", retryable: true });
+    expect(await recordedRun(env.DB)).toEqual({ status: "timeout", total_duration_ms: 237_000 });
   });
 
-  it("classifies SDK step vs total TimeoutErrors distinctly and logs attemptDurationMs", async () => {
+  it("reports a late provider rejection as itself, not as the deadline that cut off the fallback", async () => {
+    const env = makeEnv([{ id: "test/a" }, { id: "test/b" }]);
+    vi.mocked(generateText).mockImplementationOnce(async () => {
+      await hang(234_000);
+      throw new APICallError({
+        message: "model does not support image input",
+        url: "https://provider.invalid/v1/chat",
+        requestBodyValues: {},
+        statusCode: 400,
+        isRetryable: false,
+      });
+    });
+
+    const result = await settleRun(generate(env, request()));
+
+    expect(generateText).toHaveBeenCalledTimes(1);
+    expect(result).toMatchObject({ status: "error", code: "AI_APICallError", retryable: false });
+    expect(await recordedRun(env.DB)).toEqual({ status: "failed", total_duration_ms: 237_000 });
+    expect(loggedEvents().filter((event) => event.event === "generation_failed")).toEqual([
+      expect.objectContaining({ code: "AI_APICallError", statusCode: 400, attemptsFailed: 1 }),
+    ]);
+  });
+
+  it("classifies SDK step vs total TimeoutErrors distinctly and logs the attempt duration", async () => {
     const env = makeEnv([{ id: "test/a" }]);
     vi.mocked(generateText).mockImplementationOnce(async () => {
       await hang(12_000);
@@ -1323,7 +1401,7 @@ describe("generate chain deadline", () => {
       expect.objectContaining({
         model: "test/a",
         error: "StepTimeoutError",
-        attemptDurationMs: 12_000,
+        durationMs: 12_000,
       }),
     ]);
   });
@@ -1442,5 +1520,42 @@ describe("language drift guard", () => {
     expect(loggedEvents()).toContainEqual(
       expect.objectContaining({ event: "language_drift_retry_failed", error: "Error" }),
     );
+  });
+});
+
+describe("planStep", () => {
+  const base = {
+    messages: [{ role: "user" as const, content: "这个图什么意思" }],
+    now: 0,
+    deadlineAt: 240_000,
+    finalReserveMs: 60_000,
+    webLookupsLeft: 4,
+  };
+
+  it("points the first step at an inline image before any tool", () => {
+    const plan = planStep({ ...base, stepNumber: 0, imagesInline: true });
+    expect(plan.final).toBeNull();
+    expect(plan.toolChoice).toBeUndefined();
+    expect(plan.messages.at(-1)?.content).toContain("look at it before reaching for any tool");
+  });
+
+  it("drops the image hint after the first step and without images", () => {
+    expect(
+      planStep({ ...base, stepNumber: 1, imagesInline: true }).messages.at(-1)?.content,
+    ).not.toContain("image");
+    expect(
+      planStep({ ...base, stepNumber: 0, imagesInline: false }).messages.at(-1)?.content,
+    ).not.toContain("image");
+  });
+
+  it("forbids tools on the last step and once only the answer reserve is left", () => {
+    expect(planStep({ ...base, stepNumber: 11, imagesInline: false })).toMatchObject({
+      toolChoice: "none",
+      final: "steps",
+    });
+    expect(planStep({ ...base, now: 180_000, stepNumber: 2, imagesInline: false })).toMatchObject({
+      toolChoice: "none",
+      final: "time",
+    });
   });
 });

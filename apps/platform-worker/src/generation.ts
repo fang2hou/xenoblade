@@ -1,4 +1,4 @@
-import { APICallError, generateText, isStepCount, type ModelMessage, type ToolSet } from "ai";
+import { generateText, isStepCount, type ModelMessage, type ToolSet } from "ai";
 
 import {
   ADMIN_GENERATION_LIMITS,
@@ -6,6 +6,7 @@ import {
   composeSystemPrompt,
   conversationSessionId,
   createModel,
+  describeFailure,
   GENERATION_LIMITS,
   getModelChain,
   resolveMaxOutputTokens,
@@ -238,20 +239,23 @@ function isRetryable(error: unknown): boolean {
 
 /**
  * Wall-clock budget for the whole model chain, from the request's arrival.
- * It sits under the Runtime's 150s request timeout (`GENERATION_TIMEOUT_MS`
+ * Attempts are not cut at a fixed length inside it: a step that stalls ends
+ * an attempt, and a healthy run is closed with a final answer once
+ * {@link FINAL_ANSWER_RESERVE_MS} is all that is left.
+ * It sits under the Runtime's 255s request timeout (`GENERATION_TIMEOUT_MS`
  * in discord-runtime), so the Worker answers with a structured result — even
  * when every model of the chain hangs — before the Runtime gives up on the
  * call.
  */
-const CHAIN_DEADLINE_MS = 135_000;
+const CHAIN_DEADLINE_MS = 240_000;
 
 /**
  * Extended wall-clock budget for owner-only server administration sessions,
- * sitting 15s below the Runtime's 195s `ADMIN_GENERATION_TIMEOUT_MS` so the
- * primary attempt has a full 120s for reasoning + batch planning while still
- * leaving room for a fallback attempt if primary fails.
+ * sitting 10s below the Runtime's 295s `ADMIN_GENERATION_TIMEOUT_MS`. Both
+ * stay under the 300s that Node's fetch waits for response headers by
+ * default: the Worker sends its headers only with the finished result.
  */
-const ADMIN_CHAIN_DEADLINE_MS = 180_000;
+const ADMIN_CHAIN_DEADLINE_MS = 285_000;
 
 /**
  * Smallest budget still worth handing to a model attempt. With less of the
@@ -279,6 +283,62 @@ const MAX_STEPS = 12;
 const FINAL_STEP_SYNTHESIS_NOTICE =
   "[Tool call limit reached. Do not call any more tools or output tool-call markup. " +
   "Answer the user now using only the information already gathered, and note briefly if anything could not be verified.]";
+
+/**
+ * Chain time kept back for the final answer. Once less than this is left, the
+ * next step forbids tools and asks for the answer from what was gathered, so
+ * a run that keeps making progress ends with a reply instead of being cut
+ * off by the deadline. It covers one tool step already in flight plus the
+ * answer itself.
+ */
+const FINAL_ANSWER_RESERVE_MS = 60_000;
+const ADMIN_FINAL_ANSWER_RESERVE_MS = 75_000;
+
+/** Web lookups (`web_search` + `web_answer`) one generation may make. */
+const WEB_LOOKUPS_PER_TURN = 4;
+const ADMIN_WEB_LOOKUPS_PER_TURN = 6;
+
+/** Prefix of the per-step budget note; the system prompt names it. */
+const TURN_BUDGET_PREFIX = "[Turn budget";
+
+/**
+ * What one model step is sent with: on the last step allowed by
+ * {@link MAX_STEPS}, or once the chain's time is down to the final-answer
+ * reserve, no tools and the synthesis notice; otherwise the messages plus a
+ * short note of the time, tool rounds, and web lookups left. Notes stay in
+ * the step history, so earlier steps' prompt cache still holds.
+ */
+export function planStep(options: {
+  stepNumber: number;
+  messages: ModelMessage[];
+  now: number;
+  deadlineAt: number;
+  finalReserveMs: number;
+  webLookupsLeft: number;
+  imagesInline: boolean;
+}): { toolChoice?: "none"; messages: ModelMessage[]; final: "steps" | "time" | null } {
+  const { stepNumber, messages } = options;
+  const leftMs = options.deadlineAt - options.now;
+  const final =
+    stepNumber >= MAX_STEPS - 1 ? "steps" : leftMs <= options.finalReserveMs ? "time" : null;
+  if (final !== null) {
+    return {
+      toolChoice: "none",
+      messages: [...messages, { role: "user", content: FINAL_STEP_SYNTHESIS_NOTICE }],
+      final,
+    };
+  }
+  const toolSeconds = Math.max(0, Math.floor((leftMs - options.finalReserveMs) / 1000));
+  const roundsLeft = MAX_STEPS - 1 - stepNumber;
+  const imageHint =
+    stepNumber === 0 && options.imagesInline
+      ? " The attached image is in the user's message: look at it before reaching for any tool."
+      : "";
+  const note =
+    `${TURN_BUDGET_PREFIX}: about ${toolSeconds}s left for tools, ${roundsLeft} tool rounds, ` +
+    `${options.webLookupsLeft} web lookups. Use only what the answer needs.${imageHint}]`;
+  return { messages: [...messages, { role: "user", content: note }], final: null };
+}
 
 /**
  * Matches raw DeepSeek DSML tool-call markup leaked into assistant text when
@@ -601,10 +661,17 @@ async function runGenerationPipeline(
 
   // Tools — ALL models get ALL tools (MCP + first-party + vision); the soul,
   // memory, and history tools act on this request's user, scope, and channel
-  const firstPartyTools = createFirstPartyTools(env, req, cutoff, sessionId, {
-    scope: transcriptScope,
-    meter,
-  });
+  const webBudget = {
+    remaining: adminSession ? ADMIN_WEB_LOOKUPS_PER_TURN : WEB_LOOKUPS_PER_TURN,
+  };
+  const firstPartyTools = createFirstPartyTools(
+    env,
+    req,
+    cutoff,
+    sessionId,
+    { scope: transcriptScope, meter },
+    webBudget,
+  );
   // The route tests pass a bare object as the context, so waitUntil is not assumed here.
   const mcpResult = await connectMcpServers(env, { waitUntil: ctx?.waitUntil?.bind(ctx) });
   const allTools = { ...firstPartyTools, ...mcpResult.tools };
@@ -623,6 +690,13 @@ async function runGenerationPipeline(
   let result: Awaited<ReturnType<typeof generateText>> | undefined;
   let finalReply = "";
   let usedModel = chain[0]?.id ?? "unknown";
+  let attemptsFailed = 0;
+  const images = req.attachments?.filter((a) => a.contentType?.startsWith("image/")) ?? [];
+  const inlinedImages = images.filter((a) => a.data !== undefined).length;
+  const stepStallMs = adminSession
+    ? ADMIN_GENERATION_LIMITS.timeout.stepMs
+    : GENERATION_LIMITS.timeout.stepMs;
+  const finalReserveMs = adminSession ? ADMIN_FINAL_ANSWER_RESERVE_MS : FINAL_ANSWER_RESERVE_MS;
 
   try {
     await runChain({
@@ -636,24 +710,19 @@ async function runGenerationPipeline(
       isFatal: (error) =>
         error instanceof GenerationDeadlineError || error instanceof OutputTruncatedError,
       onFailure: ({ attempt, error, durationMs }) => {
-        const timedOut = isTimeout(error);
+        attemptsFailed += 1;
         console.log(
           JSON.stringify({
             event: "attempt_failed",
             messageId: req.messageId,
             model: attempt.config.id,
+            index: attempt.index,
             retryable: isRetryable(error),
             // Never the message: a provider or a tool may fill it with
             // request content, which no log may carry in any scope.
-            error: timedOut
-              ? classifyErrorCode(error)
-              : error instanceof Error
-                ? error.name
-                : typeof error,
-            ...(APICallError.isInstance(error) && error.statusCode !== undefined
-              ? { statusCode: error.statusCode }
-              : {}),
-            ...(timedOut ? { attemptDurationMs: durationMs } : {}),
+            ...describeFailure(error),
+            ...(isTimeout(error) ? { error: classifyErrorCode(error) } : {}),
+            durationMs,
             ...(error instanceof OutputTruncatedError
               ? {
                   finishReason: error.finishReason,
@@ -673,16 +742,25 @@ async function runGenerationPipeline(
             ? ADMIN_GENERATION_LIMITS.maxOutputTokens
             : GENERATION_LIMITS.maxOutputTokens,
         );
-        const attemptTimeout = Math.min(
-          adminSession
-            ? ADMIN_GENERATION_LIMITS.timeout.totalMs
-            : GENERATION_LIMITS.timeout.totalMs,
-          remainingMs,
-        );
         const model = createModel(env, config, sessionId);
         const attemptMeter = meter.attempt();
         const supportsVision = config.vision ?? isPrimary;
         const attemptMessages = supportsVision ? messagesWithImages : messagesTextOnly;
+        const attemptStartedAt = Date.now();
+        console.log(
+          JSON.stringify({
+            event: "attempt_started",
+            messageId: req.messageId,
+            model: config.id,
+            index,
+            adminSession,
+            ...(images.length > 0
+              ? { images: images.length, inlinedImages, imageParts: supportsVision }
+              : {}),
+            remainingMs,
+            stepStallMs,
+          }),
+        );
 
         try {
           result = await withDeadline(
@@ -694,21 +772,38 @@ async function runGenerationPipeline(
               // A question for the user or a Runtime-proxied Discord read ends
               // the current hop cleanly.
               stopWhen: [isStepCount(MAX_STEPS), stoppedOnAskUser, stoppedOnDiscordRead],
-              // The last step keeps `tools` defined so the provider serializes
+              // The final step keeps `tools` defined so the provider serializes
               // `tool_choice: "none"` and keeps the prompt cache warm, paired
               // with an explicit synthesis notice so the model answers directly.
-              prepareStep: ({ stepNumber, messages }) =>
-                stepNumber >= MAX_STEPS - 1
-                  ? {
-                      toolChoice: "none",
-                      messages: [
-                        ...messages,
-                        { role: "user", content: FINAL_STEP_SYNTHESIS_NOTICE },
-                      ],
-                    }
-                  : undefined,
+              prepareStep: ({ stepNumber, messages }) => {
+                const plan = planStep({
+                  stepNumber,
+                  messages,
+                  now: Date.now(),
+                  deadlineAt: chainDeadline,
+                  finalReserveMs,
+                  webLookupsLeft: webBudget.remaining,
+                  imagesInline: supportsVision && images.length > 0,
+                });
+                if (plan.final === "time") {
+                  console.log(
+                    JSON.stringify({
+                      event: "final_step_forced",
+                      messageId: req.messageId,
+                      model: config.id,
+                      stepNumber,
+                      leftMs: chainDeadline - Date.now(),
+                    }),
+                  );
+                }
+                return plan.toolChoice === undefined
+                  ? { messages: plan.messages }
+                  : { toolChoice: plan.toolChoice, messages: plan.messages };
+              },
               maxRetries: 1,
-              timeout: attemptTimeout,
+              // Catches a stalled step only; a run whose steps keep finishing
+              // is closed by the final-answer reserve, not killed.
+              timeout: { stepMs: stepStallMs },
               maxOutputTokens: attemptMaxOutputTokens,
               onStepEnd: attemptMeter.onStepEnd,
               // Omitted, not defaulted: reasoning models reject any temperature but their own.
@@ -721,6 +816,17 @@ async function runGenerationPipeline(
           throw error;
         }
         attemptMeter.commit(result.usage);
+        console.log(
+          JSON.stringify({
+            event: "attempt_completed",
+            messageId: req.messageId,
+            model: config.id,
+            index,
+            durationMs: Date.now() - attemptStartedAt,
+            steps: result.steps.length,
+            finishReason: result.finishReason,
+          }),
+        );
 
         finalReply = result.text;
 
@@ -752,12 +858,7 @@ async function runGenerationPipeline(
               : [];
           let rescued = false;
           if (priorMessages.length > 0 && rescueRemainingMs >= MIN_ATTEMPT_MS) {
-            const rescueTimeout = Math.min(
-              adminSession
-                ? ADMIN_GENERATION_LIMITS.timeout.totalMs
-                : GENERATION_LIMITS.timeout.totalMs,
-              rescueRemainingMs,
-            );
+            const rescueTimeout = Math.min(stepStallMs, rescueRemainingMs);
             try {
               const rescueMeter = meter.attempt();
               let rescue: Awaited<ReturnType<typeof generateText>>;
@@ -853,12 +954,7 @@ async function runGenerationPipeline(
                 toolChoice: "none",
                 stopWhen: isStepCount(1),
                 maxRetries: 0,
-                timeout: Math.min(
-                  adminSession
-                    ? ADMIN_GENERATION_LIMITS.timeout.totalMs
-                    : GENERATION_LIMITS.timeout.totalMs,
-                  timeoutMs,
-                ),
+                timeout: Math.min(stepStallMs, timeoutMs),
                 maxOutputTokens: attemptMaxOutputTokens,
                 onStepEnd: retryMeter.onStepEnd,
                 ...(config.temperature !== undefined ? { temperature: config.temperature } : {}),
@@ -886,6 +982,19 @@ async function runGenerationPipeline(
     const named = error instanceof Error || error instanceof DOMException ? error : null;
     const code = classifyErrorCode(error);
     const errorMsg = named === null ? String(error) : named.message;
+    console.log(
+      JSON.stringify({
+        event: "generation_failed",
+        messageId: req.messageId,
+        requestId,
+        model: usedModel,
+        adminSession,
+        ...describeFailure(error),
+        code,
+        attemptsFailed,
+        totalDurationMs: Date.now() - now,
+      }),
+    );
     if (reservationId !== null) await safeFinish(env.DB, reservationId);
     await safeRecord(env.DB, {
       id: requestId,
