@@ -14,12 +14,12 @@
     "deploy": "bash scripts/deploy.sh"
   },
   "devDependencies": {
-    "@types/node": "^24.13.3",
-    "oxfmt": "^0.63.0",
-    "oxlint": "^1.78.0",
-    "oxlint-tsgolint": "^7.0.2001",
-    "typescript": "^7.0.2",
-    "vitest": "^4.1.10"
+    "@types/node": "^26.6.12",
+    "oxfmt": "^0.83.0",
+    "oxlint": "^1.98.0",
+    "oxlint-tsgolint": "^7.1.2000",
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2"
   },
-  "packageManager": "pnpm@12.23.0"
+  "packageManager": "pnpm@12.30.1"
 }
