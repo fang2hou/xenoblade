@@ -3,6 +3,7 @@ import type { GenerationRequest, HistoryMessage } from "@xenoblade/contracts";
 import { CONTEXT_POLICY } from "./context-policy";
 import { DM_SCOPE, getUserContextState } from "./db";
 import { getIndexedMessageById, type IndexedMessage } from "./history-index";
+import { sourceReadScope } from "./source-scope";
 
 // ── Types ─────────────────────────────────────────────────────────────────
 
@@ -152,6 +153,7 @@ async function pinnedMessages(
       const stored = await getIndexedMessageById(db, {
         guildId: req.scopeId,
         ...(req.publicChannelIds === undefined ? {} : { publicChannelIds: req.publicChannelIds }),
+        ...sourceReadScope(req),
         resetAt: cutoff,
         containerChannelId: req.channelId,
         ...(req.parentChannelId == null ? {} : { cutoffChannelIds: [req.parentChannelId] }),

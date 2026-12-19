@@ -599,7 +599,7 @@ exports[`first-party tool schemas > match the recorded schemas and descriptions 
     },
   },
   "get_recent_messages": {
-    "description": "Read recent messages of one public channel in this server — the last 90 days, oldest first. \`channel_id\` defaults to the current channel; inside a thread, \`channel_id: "parent"\` reads the thread's parent channel. To page further back, pass a message id from an earlier result as \`before_message_id\`. Returns { messages: [{ messageId, channelId, authorId, authorName, isBot, content, replyToId, createdAt }] }, where createdAt is ISO 8601 and isBot marks Xenoblade's own replies. Use it for what was said recently; to find something older or in another channel, search_chat_history is faster.",
+    "description": "Read recent messages of one public channel in this server that this conversation may read (see the [Context scope] note) — the last 90 days, oldest first. \`channel_id\` defaults to the current channel; inside a thread, \`channel_id: "parent"\` reads the thread's parent channel. To page further back, pass a message id from an earlier result as \`before_message_id\`. Returns { messages: [{ messageId, channelId, authorId, authorName, isBot, content, replyToId, createdAt }] }, where createdAt is ISO 8601 and isBot marks Xenoblade's own replies. Use it for what was said recently; to find something older or in another channel, search_chat_history is faster.",
     "schema": {
       "additionalProperties": false,
       "properties": {
@@ -740,7 +740,7 @@ exports[`first-party tool schemas > match the recorded schemas and descriptions 
     },
   },
   "search_chat_history": {
-    "description": "Search the last 90 days of this server's public channels. Put in \`query\` the keywords exactly as they were written — names, terms, numbers. Every keyword must appear in a message, so a few precise keywords work while a whole question usually finds nothing. Narrow with \`channel_id\`, \`author_name\` (part of a display name), and \`after\` / \`before\` (ISO 8601 date or date-time, or epoch milliseconds). Returns { messages: [...] }, best matches first, each with a \`messageId\` that get_message_context can expand.",
+    "description": "Search the last 90 days of this server's public channels that this conversation may read (see the [Context scope] note). Put in \`query\` the keywords exactly as they were written — names, terms, numbers. Every keyword must appear in a message, so a few precise keywords work while a whole question usually finds nothing. Narrow with \`channel_id\`, \`author_name\` (part of a display name), and \`after\` / \`before\` (ISO 8601 date or date-time, or epoch milliseconds). Returns { messages: [...] }, best matches first, each with a \`messageId\` that get_message_context can expand.",
     "schema": {
       "additionalProperties": false,
       "properties": {

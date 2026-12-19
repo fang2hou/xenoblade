@@ -25,6 +25,12 @@ export interface HistoryToolContext {
    * got into the index.
    */
   publicChannelIds?: string[];
+  /**
+   * The channels the reply's source policy admits, a thread of one included;
+   * unset when the policy admits the whole guild. Messages of any other
+   * channel are never read, even when they are public.
+   */
+  sourceChannelIds?: string[];
   /** Current label per author id; wins over the name stored with a message. */
   authorLabels?: Readonly<Record<string, string>>;
   /**
@@ -55,6 +61,7 @@ export type HistoryToolError =
   | "invalid_input"
   | "invalid_time_range"
   | "no_parent_channel"
+  | "channel_not_accessible"
   | "message_not_found"
   | "history_read_failed";
 
@@ -104,12 +111,27 @@ function readOutcome(output: HistoryToolOutput | HistoryContextOutput) {
 const INVALID_INPUT = { error: "invalid_input" } as const;
 const INVALID_TIME_RANGE = { error: "invalid_time_range" } as const;
 const READ_FAILED = { error: "history_read_failed" } as const;
+const NOT_ACCESSIBLE = { error: "channel_not_accessible" } as const;
+
+/**
+ * Whether an empty read of `channelId` is because the source policy keeps it
+ * out of this conversation. A thread of a readable channel is not listed when
+ * the Runtime had it uncached, so only an empty result is answered this way.
+ */
+function isOutOfScope(scope: HistoryToolContext, channelId: string | undefined): boolean {
+  return (
+    channelId !== undefined &&
+    scope.sourceChannelIds !== undefined &&
+    !scope.sourceChannelIds.includes(channelId)
+  );
+}
 
 /** What every read of one generation is bound to. */
 function readScope(scope: HistoryToolContext, now: number) {
   return {
     guildId: scope.scopeId,
     ...(scope.publicChannelIds === undefined ? {} : { publicChannelIds: scope.publicChannelIds }),
+    ...(scope.sourceChannelIds === undefined ? {} : { sourceChannelIds: scope.sourceChannelIds }),
     resetAt: scope.resetAt,
     containerChannelId: scope.channelId,
     ...(scope.parentChannelId === null ? {} : { cutoffChannelIds: [scope.parentChannelId] }),
@@ -273,7 +295,7 @@ function createRecentMessagesTool(scope: HistoryToolContext) {
   return defineTool({
     name: "get_recent_messages",
     description:
-      "Read recent messages of one public channel in this server — the last 90 days, oldest first. " +
+      "Read recent messages of one public channel in this server that this conversation may read (see the [Context scope] note) — the last 90 days, oldest first. " +
       '`channel_id` defaults to the current channel; inside a thread, `channel_id: "parent"` reads the thread\'s parent channel. ' +
       "To page further back, pass a message id from an earlier result as `before_message_id`. " +
       "Returns { messages: [{ messageId, channelId, authorId, authorName, isBot, content, replyToId, createdAt }] }, where createdAt is ISO 8601 and isBot marks Xenoblade's own replies. " +
@@ -312,6 +334,7 @@ function createRecentMessagesTool(scope: HistoryToolContext) {
           limit,
         });
         logRead("get_recent_messages", scope, channelId, startedAt, messages.length);
+        if (messages.length === 0 && isOutOfScope(scope, channelId)) return NOT_ACCESSIBLE;
         return { messages: toToolMessages(messages, scope.authorLabels) };
       } catch (error) {
         logReadFailed("get_recent_messages", scope, startedAt, error);
@@ -325,7 +348,7 @@ function createSearchTool(scope: HistoryToolContext) {
   return defineTool({
     name: "search_chat_history",
     description:
-      "Search the last 90 days of this server's public channels. Put in `query` the keywords exactly as they were written — names, terms, numbers. " +
+      "Search the last 90 days of this server's public channels that this conversation may read (see the [Context scope] note). Put in `query` the keywords exactly as they were written — names, terms, numbers. " +
       "Every keyword must appear in a message, so a few precise keywords work while a whole question usually finds nothing. " +
       "Narrow with `channel_id`, `author_name` (part of a display name), and `after` / `before` (ISO 8601 date or date-time, or epoch milliseconds). " +
       "Returns { messages: [...] }, best matches first, each with a `messageId` that get_message_context can expand.",
@@ -374,6 +397,7 @@ function createSearchTool(scope: HistoryToolContext) {
           limit,
         });
         logRead("search_chat_history", scope, input.channel_id, startedAt, messages.length);
+        if (messages.length === 0 && isOutOfScope(scope, input.channel_id)) return NOT_ACCESSIBLE;
         return { messages: toToolMessages(messages, scope.authorLabels) };
       } catch (error) {
         logReadFailed("search_chat_history", scope, startedAt, error);
@@ -434,7 +458,8 @@ function createMessageContextTool(scope: HistoryToolContext) {
  * `search_chat_history`, and `get_message_context`.
  *
  * They read only stored messages of the generation's guild, within the last
- * 90 days, in the channels that are public now, and
+ * 90 days, in the channels that are public now and that the reply's source
+ * policy admits, and
  * — in the channel the generation runs in — no further back than the
  * triggering user's context truncation. A DM has no guild history to reach,
  * so a DM generation gets none of these tools.

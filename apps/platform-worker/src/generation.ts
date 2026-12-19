@@ -70,6 +70,7 @@ import {
   formatAdminReadResultsBlock,
   MEMORY_GUIDANCE,
   SAFETY_SYSTEM,
+  formatSourceScopeBlock,
   formatSourcesBlock,
 } from "./prompt";
 import { recordBotTurn } from "./history-index";
@@ -657,7 +658,8 @@ async function runGenerationPipeline(
     recallBlock +
     (adminSession
       ? formatAdminReadResultsBlock(req.adminReadResults ?? [], req.adminReadBudget)
-      : "");
+      : "") +
+    formatSourceScopeBlock(req);
 
   // Tools — ALL models get ALL tools (MCP + first-party + vision); the soul,
   // memory, and history tools act on this request's user, scope, and channel

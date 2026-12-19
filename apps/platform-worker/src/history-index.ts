@@ -55,6 +55,12 @@ interface ReadScope {
    */
   publicChannelIds?: readonly string[];
   /**
+   * The channels the reply's source policy admits (`source-scope.ts`). When
+   * set, only messages of these channels and of their threads are read.
+   * Unset when the policy admits the whole guild.
+   */
+  sourceChannelIds?: readonly string[];
+  /**
    * The triggering user's context watermark for the container the generation
    * runs in (ADR-014): messages of `containerChannelId` older than it were
    * truncated away from that user, so no read may bring them back.
@@ -604,13 +610,14 @@ class Binds {
 
 /** True when the scope itself admits no channel at all. */
 function readsNothing(scope: ReadScope): boolean {
-  return scope.publicChannelIds?.length === 0;
+  return scope.publicChannelIds?.length === 0 || scope.sourceChannelIds?.length === 0;
 }
 
 /**
  * The `WHERE` terms every read shares, beyond the message's own: its guild,
  * the 90-day window, the channels that are public
- * now, and the triggering user's truncation of the current container.
+ * now, the channels the reply's source policy admits, and the triggering
+ * user's truncation of the current container.
  */
 function scopeTerms(bind: Binds, scope: ReadScope): string[] {
   const terms = [
@@ -620,6 +627,12 @@ function scopeTerms(bind: Binds, scope: ReadScope): string[] {
   if (scope.publicChannelIds !== undefined) {
     terms.push(
       `gm.channel_id IN (SELECT value FROM json_each(${bind.add(JSON.stringify(scope.publicChannelIds))}))`,
+    );
+  }
+  if (scope.sourceChannelIds !== undefined) {
+    const sources = bind.add(JSON.stringify(scope.sourceChannelIds));
+    terms.push(
+      `(gm.channel_id IN (SELECT value FROM json_each(${sources})) OR gm.parent_channel_id IN (SELECT value FROM json_each(${sources})))`,
     );
   }
   const resetAt = scope.resetAt ?? 0;

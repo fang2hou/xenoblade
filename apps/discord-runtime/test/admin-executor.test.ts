@@ -19,6 +19,8 @@ const ADMIN_THREAD = "111111111111111112";
 const TARGET_CHANNEL = "222222222222222222";
 const FOREIGN_CHANNEL = "999999999999999999";
 const BOT_MANAGED_ROLE = "300000000000000003";
+/** A turn that runs in the channel whose messages most reads ask for. */
+const TARGET_REPLY = { guildId: ADMIN.guildId, channelId: TARGET_CHANNEL, threadParentId: null };
 
 type RestFn = (...args: unknown[]) => Promise<unknown>;
 
@@ -106,7 +108,7 @@ describe("executeDiscordReads", () => {
       Array.from({ length: 400 }, (_, i) => ({ id: String(i), padding: "x".repeat(80) })),
     );
 
-    const results = await executeDiscordReads(client, ADMIN, [
+    const results = await executeDiscordReads(client, ADMIN, TARGET_REPLY, [
       { id: "r1", path: `/guilds/${ADMIN.guildId}/channels` },
       { id: "r2", path: `/channels/${FOREIGN_CHANNEL}` },
       { id: "r3", path: "/guilds/777777777777777777/roles" },
@@ -154,7 +156,7 @@ describe("paged message reads", () => {
       .mockResolvedValueOnce(messagePage(900, 100))
       .mockResolvedValueOnce(messagePage(800, 100));
 
-    const [result] = await executeDiscordReads(client, ADMIN, [
+    const [result] = await executeDiscordReads(client, ADMIN, TARGET_REPLY, [
       { id: "p", path, paging: { maxPages: 3 } },
     ]);
 
@@ -183,7 +185,7 @@ describe("paged message reads", () => {
       messageBy(1, { id: "5", username: "ann", global_name: "Ann" }, "a"),
     ]);
 
-    const [result] = await executeDiscordReads(client, ADMIN, [
+    const [result] = await executeDiscordReads(client, ADMIN, TARGET_REPLY, [
       { id: "p", path, paging: { maxPages: 1 } },
     ]);
 
@@ -199,7 +201,7 @@ describe("paged message reads", () => {
       messageBy(2, { id: "1006", username: "x" }, "b"),
       messageBy(1, { id: "1005", username: "y" }, "a"),
     ]);
-    const [result] = await executeDiscordReads(client, ADMIN, [
+    const [result] = await executeDiscordReads(client, ADMIN, TARGET_REPLY, [
       { id: "p", path, paging: { maxPages: 1 } },
     ]);
     const { transcript } = (result?.data ?? {}) as { transcript: string };
@@ -211,7 +213,7 @@ describe("paged message reads", () => {
     const { client, rest } = makeClient();
     rest.get.mockResolvedValueOnce(messagePage(1000, 100));
     const cutoff = Date.parse(messagePage(1000, 1)[0]?.timestamp ?? "") - 35 * 60_000;
-    const [since] = await executeDiscordReads(client, ADMIN, [
+    const [since] = await executeDiscordReads(client, ADMIN, TARGET_REPLY, [
       { id: "p", path, paging: { maxPages: 5, sinceMs: cutoff } },
     ]);
     expect(rest.get).toHaveBeenCalledTimes(1);
@@ -221,7 +223,7 @@ describe("paged message reads", () => {
     rest.get
       .mockResolvedValueOnce(messagePage(1000, 100))
       .mockResolvedValueOnce(messagePage(900, 7));
-    const [start] = await executeDiscordReads(client, ADMIN, [
+    const [start] = await executeDiscordReads(client, ADMIN, TARGET_REPLY, [
       { id: "p", path, paging: { maxPages: 5 } },
     ]);
     expect(start?.data).toMatchObject({ messagesRead: 107, stoppedBecause: "channel_start" });
@@ -232,7 +234,7 @@ describe("paged message reads", () => {
     const fat = (from: number) =>
       messagePage(from, 100).map((m) => ({ ...m, content: "y".repeat(480) }));
     rest.get.mockResolvedValue(fat(1000));
-    const [result] = await executeDiscordReads(client, ADMIN, [
+    const [result] = await executeDiscordReads(client, ADMIN, TARGET_REPLY, [
       { id: "p", path, paging: { maxPages: 10 } },
     ]);
     const data = result?.data as {
@@ -247,7 +249,7 @@ describe("paged message reads", () => {
 
   it("rejects paging on other paths and on non-before cursors", async () => {
     const { client } = makeClient();
-    const results = await executeDiscordReads(client, ADMIN, [
+    const results = await executeDiscordReads(client, ADMIN, TARGET_REPLY, [
       { id: "a", path: `/channels/${TARGET_CHANNEL}/pins`, paging: { maxPages: 2 } },
       { id: "b", path, query: { after: "1" }, paging: { maxPages: 2 } },
     ]);
@@ -258,7 +260,7 @@ describe("paged message reads", () => {
   it("reports a failing page as an error result instead of throwing", async () => {
     const { client, rest } = makeClient();
     rest.get.mockRejectedValueOnce(new Error("boom"));
-    const [result] = await executeDiscordReads(client, ADMIN, [
+    const [result] = await executeDiscordReads(client, ADMIN, TARGET_REPLY, [
       { id: "p", path, paging: { maxPages: 2 } },
     ]);
     expect(result).toMatchObject({ ok: false, error: "Error: boom" });

@@ -634,7 +634,13 @@ describe("generate history", () => {
       { role: "user", content: "[Bob]: Anyone tried the new API?" },
       { role: "assistant", content: "Yes, it works." },
       { role: "user", content: "[Cara]: It broke for me." },
-      { role: "user", content: "[User (triggering user)]: what did everyone say?" },
+      {
+        role: "user",
+        content:
+          "[User (triggering user)]: what did everyone say?\n\n[Context scope]\n" +
+          "- Readable: this channel (c1) and its threads.\n" +
+          "- Everything else in this server is out of scope: do not read, search, quote, or summarize it.",
+      },
     ]);
   });
 
